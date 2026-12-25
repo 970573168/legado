@@ -1,0 +1,51 @@
+name: English Study Debug
+on:
+  push:
+    branches: [feature/english-study]
+    paths:
+      - 'app/**'
+      - '.github/workflows/english-study.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: english-study-debug-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    if: github.repository == '970573168/legado'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile the ARM debug app and run the English study tests
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --max-workers=3 -ParmOnly=true :app:assembleAppDebug :app:testAppDebugUnitTest --tests study.EnglishStudyTest
+      - name: Collect APK and checksum
+        run: |
+          mkdir output
+          find app/build/outputs/apk -name '*.apk' -exec cp {} output/ \;
+          cd output
+          sha256sum *.apk | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Legado-English-ARM-debug
+          if-no-files-found: error
+          path: output/
+      - name: Preserve Room schema and test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: English-study-verification
+          if-no-files-found: warn
+          path: |
+            app/schemas/io.legado.app.data.AppDatabase/114.json
+            app/build/test-results/testAppDebugUnitTest/TEST-study.*.xml

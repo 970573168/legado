@@ -17,6 +17,11 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_english_study"
+        android:title="@string/english_study_title"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_add_local"
         android:icon="@drawable/ic_add"
         android:title="@string/book_local"

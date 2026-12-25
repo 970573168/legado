@@ -127,6 +127,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".study.StudyActivity"
+            android:exported="false"
+            android:label="@string/english_study_title" />
         <!-- 主界面 -->
         <activity
             android:name=".ui.main.MainActivity"

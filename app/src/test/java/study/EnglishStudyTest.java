@@ -1,0 +1,13 @@
+package study;
+
+import org.junit.Test;
+
+public final class EnglishStudyTest {
+    @Test public void parsingAndBilingualPlayback() throws Exception {
+        Checks.main(new String[0]);
+    }
+
+    @Test public void checkpointRecoveryAndBranching() {
+        ProgressChecks.main(new String[0]);
+    }
+}
