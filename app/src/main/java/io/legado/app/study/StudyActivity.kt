@@ -9,6 +9,11 @@ import android.speech.tts.*
 import android.view.*
 import android.widget.*
 import io.legado.app.data.*
+import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.dialogs.SelectItem
+import io.legado.app.model.ReadAloud
+import io.legado.app.utils.GSON
+import io.legado.app.utils.fromJsonObject
 import study.English
 import study.ReadingText
 import study.Player.Mode
@@ -46,6 +51,12 @@ class StudyActivity : Activity() {
     private var token = 0L
     private var tts: TextToSpeech? = null
     private var ready = false
+    private var initGeneration = 0
+    private var originalVoice: Voice? = null
+    private var engineSetting = "reader"
+    private var enginePackage: String? = null
+    private var httpFallback = false
+    private var lastRate: Float? = null
     private var blind = false
     private var slow = false
     private var auto = true
@@ -146,8 +157,33 @@ class StudyActivity : Activity() {
         blind = prefs.getBoolean("blind", false)
         auto = prefs.getBoolean("auto", true)
         slow = prefs.getBoolean("slow", false)
-        tts = TextToSpeech(this) { status -> ui.post {
+        initSpeech()
+        val key = savedInstanceState?.getString("studyKey")
+        if (key == null) shelf() else open(key)
+    }
+
+    private fun initSpeech() {
+        stopAudio()
+        tts?.shutdown()
+        tts = null
+        originalVoice = null
+        lastRate = null
+        ready = false
+        val generation = ++initGeneration
+        engineSetting = prefs.getString("engine", "reader") ?: "reader"
+        val config = ReadAloud.ttsEngine
+        val reader = GSON.fromJsonObject<SelectItem<String>>(config).getOrNull()?.value
+        httpFallback = engineSetting == "reader" && config?.toLongOrNull() != null
+        enginePackage = when (engineSetting) {
+            "reader" -> reader?.takeIf { it.isNotBlank() }
+            "offline" -> null
+            else -> engineSetting
+        }
+        if (httpFallback) toast("普通模式使用网络语音源，剧场改用系统离线语音。可点「声音」选择本机引擎。")
+        val listener = TextToSpeech.OnInitListener { status -> ui.post {
+            if (generation != initGeneration || isDestroyed) return@post
             ready = status == TextToSpeech.SUCCESS
+            if (ready) originalVoice = tts?.voice
             if (ready) tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String) {}
                 override fun onRangeStart(id: String, start: Int, end: Int, frame: Int) {
@@ -161,8 +197,55 @@ class StudyActivity : Activity() {
                 override fun onStop(id: String, interrupted: Boolean) = complete(id, false)
             })
         } }
-        val key = savedInstanceState?.getString("studyKey")
-        if (key == null) shelf() else open(key)
+        val pkg = enginePackage
+        tts = if (pkg.isNullOrBlank()) TextToSpeech(this, listener) else TextToSpeech(this, listener, pkg)
+    }
+
+    private fun speechSettings() {
+        pauseReading()
+        val engines = tts?.engines.orEmpty().distinctBy { it.name }.sortedBy { it.label }
+        val ids = listOf("reader", "offline") + engines.map { it.name }
+        val names = listOf("跟随阅读 · 本机 TTS", "系统引擎 · 分语言选离线音色") +
+            engines.map { it.label + " · 引擎默认音色" }
+        val current = if (httpFallback) "HTTP 语音源，已转系统离线"
+            else engines.firstOrNull { it.name == (enginePackage ?: tts?.defaultEngine) }?.label ?: "系统默认"
+        AlertDialog.Builder(this).setTitle("朗读引擎 · " + current)
+            .setSingleChoiceItems(names.toTypedArray(), ids.indexOf(engineSetting)) { dialog, i ->
+                fun applyEngine() {
+                    prefs.edit().putString("engine", ids[i]).apply()
+                    initSpeech()
+                    if (state != null) render()
+                    dialog.dismiss()
+                }
+                if (i < 2) applyEngine()
+                else AlertDialog.Builder(this).setTitle(names[i])
+                    .setMessage("使用该引擎自己的语言和声音设置。若配置了在线音色，朗读文本可能由引擎发送到网络。")
+                    .setPositiveButton("使用") { _, _ -> applyEngine() }
+                    .setNegativeButton("取消", null).show()
+            }
+            .setNegativeButton("关闭", null).show()
+    }
+    private fun configureSpeech(engine: TextToSpeech, lang: String): Boolean {
+        val manual = engineSetting != "reader" && engineSetting != "offline"
+        val preferDefault = engineSetting == "reader" && !httpFallback
+        if (!manual) {
+            val original = originalVoice
+            val useDefault = preferDefault && original != null && !original.isNetworkConnectionRequired &&
+                (!enginePackage.isNullOrBlank() || original.locale.language == lang.substringBefore('-'))
+            val voice = if (useDefault) original else engine.voices.orEmpty().filter {
+                !it.isNetworkConnectionRequired && it.locale.language == lang.substringBefore('-')
+            }.maxByOrNull { if (it.locale.toLanguageTag() == lang) 1 else 0 }
+            if (voice == null) return false
+            if (engine.voice != voice && engine.setVoice(voice) != TextToSpeech.SUCCESS) return false
+        }
+        val system = AppConfig.ttsFlowSys
+        if (system && !slow && lastRate == null) return true
+        val base = if (system) runCatching {
+            android.provider.Settings.Secure.getInt(contentResolver, "tts_default_rate", 100) / 100f
+        }.getOrDefault(1f) else (AppConfig.ttsSpeechRate + 5) / 10f
+        val rate = base * (if (slow) 0.75f else 1f)
+        if (rate != lastRate && engine.setSpeechRate(rate) == TextToSpeech.SUCCESS) lastRate = rate
+        return true
     }
     override fun onSaveInstanceState(out: Bundle) {
         out.putString("studyKey", entry?.bookKey)
@@ -178,6 +261,7 @@ class StudyActivity : Activity() {
     }
     override fun onDestroy() {
         stopAudio()
+        initGeneration++
         tts?.shutdown()
         io.shutdown()
         super.onDestroy()
@@ -200,6 +284,7 @@ class StudyActivity : Activity() {
             val key = "demo-workshop"
             task({ dao.load(key) ?: create(key, assets.open("study_workshop.md").bufferedReader().use { it.readText() }) }) { show(it) }
         }
+        button("声音 · 朗读引擎") { speechSettings() }
         button("最近查词与原句") {
             task({ dao.recent() }) { words ->
                 page("最近查词 · 最多 100 条")
@@ -327,11 +412,7 @@ class StudyActivity : Activity() {
         if (!active) return
         val engine = tts
         if (!ready || engine == null) return failedVoice()
-        val voice = engine.voices.orEmpty().filter {
-            !it.isNetworkConnectionRequired && it.locale.language == lang.substringBefore('-')
-        }.maxByOrNull { if (it.locale.toLanguageTag() == lang) 1 else 0 }
-        if (voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS) return failedVoice()
-        engine.setSpeechRate(if (slow) 0.75f else 1f)
+        if (!configureSpeech(engine, lang)) return failedVoice()
         val mapped = ReadingText(s, offset)
         if (mapped.speech.isBlank()) { finish(); return }
         fun mark(a: Int, b: Int) {
@@ -481,7 +562,7 @@ class StudyActivity : Activity() {
                 commit(p.changeMode(Mode.values()[i]), false)
             }.show()
         }
-        button(if (slow) "0.75×" else "1.0×", nav) { slow = !slow; settings() }
+        button(if (slow) "0.75×" else "原速", nav) { slow = !slow; settings() }
         button(if (blind) "盲听" else "对照", nav) { blind = !blind; settings() }
         val options = row(header)
         button(if (auto) "连播" else "手动", options) { auto = !auto; settings() }
@@ -495,7 +576,9 @@ class StudyActivity : Activity() {
             while (q.player.phase == Phase.NARRATE) q = q.spoken()
             commit(q, false)
         }
+        button("声音", nav) { speechSettings() }
         button("帮助", options) {
+            pauseReading()
             AlertDialog.Builder(this).setTitle("查词和播放")
                 .setMessage("轻点英文查有道，左右拖动查短语。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。自然读依赖语音引擎返回时间点，若只有整句变红，可切换到逐词读。")
                 .setPositiveButton("知道了", null)

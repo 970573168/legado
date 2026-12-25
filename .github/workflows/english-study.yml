@@ -32,6 +32,8 @@ jobs:
           sed -i '/^        debug {/,/^        }/s/"@string\/app_name"/"@string\/english_study_title"/' app/build.gradle
       - name: Compile the ARM debug app and run the English study tests
         run: |
+          # Resolve R8 directly from its upstream repository, not Maven Central.
+          sed -i '0,/mavenCentral()/s/mavenCentral()/mavenCentral { content { excludeModule("com.android.tools", "r8") } }/' settings.gradle
           chmod +x gradlew
           ./gradlew --no-daemon --max-workers=3 -ParmOnly=true -PstudyDebugApi26=true :app:assembleAppDebug :app:testAppDebugUnitTest --tests study.EnglishStudyTest
       - name: Collect APK and checksum
