@@ -16,6 +16,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import study.English
 import study.ReadingText
+import study.WordTrack
 import study.Player.Mode
 import study.Player.Phase
 import study.Progress
@@ -40,7 +41,10 @@ class StudyActivity : Activity() {
     private var onRange: ((Int, Int) -> Unit)? = null
     private var compact = false
     private var selecting = false
-    private var wordByWord = false
+    private var wordByWord = true
+    private var pronounce = true
+    private var wordEvent: ((String, Boolean?, Boolean) -> Unit)? = null
+    private var lookupFinish: (() -> Unit)? = null
     private var visibleScene: String? = null
     private var resumeOffset = 0
     private var playButton: Button? = null
@@ -156,7 +160,8 @@ class StudyActivity : Activity() {
         super.onCreate(savedInstanceState)
         page("英语剧场")
         compact = prefs.getBoolean("compact", true)
-        wordByWord = prefs.getBoolean("wordByWord", false)
+        wordByWord = prefs.getBoolean("wordModeV4", true)
+        pronounce = prefs.getBoolean("lookupAudio", true)
         blind = prefs.getBoolean("blind", false)
         auto = prefs.getBoolean("auto", true)
         slow = prefs.getBoolean("slow", false)
@@ -188,7 +193,9 @@ class StudyActivity : Activity() {
             ready = status == TextToSpeech.SUCCESS
             if (ready) originalVoice = tts?.voice
             if (ready) tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String) {}
+                override fun onStart(id: String) {
+                    ui.post { if (active) wordEvent?.invoke(id, null, true) }
+                }
                 override fun onRangeStart(id: String, start: Int, end: Int, frame: Int) {
                     ui.post {
                         if (active && token.toString() == id && onFinish != null) onRange?.invoke(start, end)
@@ -288,14 +295,23 @@ class StudyActivity : Activity() {
             task({ dao.load(key) ?: create(key, assets.open("study_workshop.md").bufferedReader().use { it.readText() }) }) { show(it) }
         }
         button("声音 · 朗读引擎") { speechSettings() }
-        button("最近查词与原句") {
+        val pronunciation = button(if (pronounce) "查词自动发音 · 开" else "查词自动发音 · 关") {}
+        pronunciation.setOnClickListener {
+            pronounce = !pronounce
+            prefs.edit().putBoolean("lookupAudio", pronounce).apply()
+            pronunciation.text = if (pronounce) "查词自动发音 · 开" else "查词自动发音 · 关"
+        }
+        button("最近查词") {
             task({ dao.recent() }) { words ->
                 page("最近查词 · 最多 100 条")
                 button("返回英语剧场") { shelf() }
                 if (words.isEmpty()) text("在剧本中短按英文单词即可查词。")
-                words.forEach { w ->
-                    text(w.term + " · " + w.title + " / " + w.scene, 17).setTypeface(null, Typeface.BOLD)
-                    text(w.english + "\n" + w.chinese).setOnClickListener { stopAudio(); say(w.english, "en-US") {} }
+                words.forEach { term ->
+                    text(term, 19).apply {
+                        setPadding(0, px(14), 0, px(14))
+                        setOnClickListener { stopAudio(); say(term, "en-US", single = true) {} }
+                        setOnLongClickListener { stopAudio(); dictionary.lookup(term); true }
+                    }
                 }
             }
         }
@@ -387,6 +403,8 @@ class StudyActivity : Activity() {
     }
     private fun stopAudio() {
         onRange = null
+        wordEvent = null
+        lookupFinish = null
         marked?.clear()
         marked = null
         token++
@@ -396,7 +414,13 @@ class StudyActivity : Activity() {
     }
     private fun complete(id: String, ok: Boolean) {
         ui.post {
-            if (!active || id != token.toString()) return@post
+            if (!active) return@post
+            if (id.contains(':')) {
+                wordEvent?.invoke(id, ok, false)
+                return@post
+            }
+            if (id != token.toString()) return@post
+            lookupFinish?.let { it(); return@post }
             val finish = onFinish ?: return@post
             onFinish = null
             onRange = null
@@ -410,8 +434,54 @@ class StudyActivity : Activity() {
         toast("朗读不可用，请检查离线语音包或手动继续")
         if (state != null) render()
     }
+    // Keep a short queue so the next word can be synthesized during playback.
+    private fun speakWords(engine: TextToSpeech, words: WordTrack,
+                           mark: (Int, Int) -> Unit, finish: () -> Unit) {
+        if (words.size() == 0) { finish(); return }
+        val generation = ++token
+        var queued = 0
+        var completed = -1
+        var shown = -1
+        fun show(i: Int) {
+            if (i <= shown || i >= words.size()) return
+            shown = i
+            val span = words.at(i)
+            mark(span.start, span.end)
+        }
+        fun fill() {
+            while (generation == token && queued < words.size() && queued <= completed + 2) {
+                val i = queued++
+                val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                if (engine.speak(words.word(i), mode, null, "$generation:$i") != TextToSpeech.SUCCESS) {
+                    failedVoice()
+                    return
+                }
+            }
+        }
+        wordEvent = event@{ id, ok, starting ->
+            if (generation != token || !id.startsWith("$generation:")) return@event
+            val i = id.substringAfter(':').toIntOrNull() ?: return@event
+            if (i <= completed || i >= queued) return@event
+            if (starting) show(i)
+            else if (ok != true) failedVoice()
+            else {
+                completed = i
+                if (i + 1 == words.size()) {
+                    wordEvent = null
+                    marked?.clear()
+                    marked = null
+                    finish()
+                } else {
+                    show(i + 1)
+                    fill()
+                }
+            }
+        }
+        show(0)
+        fill()
+    }
     private fun say(s: String, lang: String, target: StudyLine? = null, offset: Int = 0,
-                    track: Boolean = false, finish: () -> Unit) {
+                    track: Boolean = false, single: Boolean = false, finish: () -> Unit) {
         if (!active) return
         val engine = tts
         if (!ready || engine == null) return failedVoice()
@@ -419,7 +489,10 @@ class StudyActivity : Activity() {
         val mapped = ReadingText(s, offset)
         if (mapped.speech.isBlank()) { finish(); return }
         fun mark(a: Int, b: Int) {
-            if (track) resumeOffset = a
+            if (track) {
+                resumeOffset = a
+                if (wordByWord && lang == "en-US") rememberPosition()
+            }
             marked = target
             target?.mark(a, b)
             val v = target?.view ?: return
@@ -432,30 +505,20 @@ class StudyActivity : Activity() {
             if (engine.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS)
                 failedVoice()
         }
-        // A voice without timing metadata can still give exact word cues in this mode.
-        if (wordByWord && lang == "en-US") {
-            val chunks = Regex("\\S+").findAll(mapped.speech).iterator()
-            fun step() {
-                if (!chunks.hasNext()) { finish(); return }
-                val chunk = chunks.next()
-                mapped.highlight(chunk.range.first, chunk.range.last + 1)?.let { mark(it.start, it.end) }
-                emit(chunk.value) { step() }
-            }
-            step()
+        if (wordByWord && lang == "en-US" && !single) {
+            speakWords(engine, WordTrack(s, offset), ::mark, finish)
         } else {
             marked = target
             target?.initial(offset)
-            target?.view?.let { v -> v.post { if (v.isAttachedToWindow && marked === target) revealWord(v, offset) } }
-            var hasCue = false
-            onRange = { a, b -> mapped.highlight(a, b)?.let { hasCue = true; mark(it.start, it.end) } }
+            val words = if (lang == "en-US") English.words(s) else null
+            onRange = { a, b ->
+                mapped.highlight(a, b)?.let { range ->
+                    if (words == null) mark(range.start, range.end)
+                    else words.firstOrNull { it.contains(range.start) && range.end <= it.end }
+                        ?.let { mark(it.start, it.end) }
+                }
+            }
             emit(mapped.speech, finish)
-            val generation = token
-            // Keep the first word visible during seek. Fall back to line highlighting
-            // only if the engine provides no usable ranges.
-            ui.postDelayed({
-                if (token == generation && onFinish != null && !hasCue)
-                    target?.mark(offset, s.length)
-            }, 850)
         }
     }
     private fun revealWord(v: TextView, offset: Int) {
@@ -494,16 +557,34 @@ class StudyActivity : Activity() {
             commit(p.seek(line.id, lang, offset), true)
         }
     }
-    private fun lookup(line: Script.Line, value: String) {
-        if (busy) return
-        val e = entry ?: return
-        val p = state ?: return
+    private fun lookup(value: String) {
+        if (busy || state == null) return
+        val term = WordTrack.term(value)
+        if (term.isEmpty()) return
         pauseReading()
-        val word = StudyWord(e.bookKey, p.player.scene.id, line.id, value, e.title,
-            line.role, line.en, line.zh, System.currentTimeMillis())
+        // Legacy context columns are intentionally empty. No sentence or translation is stored.
+        val word = StudyWord("", "", "", term, "", "", "", "", System.currentTimeMillis())
+        val request = token
         task({ dao.remember(word) }) {
-            if (!active) return@task
-            dictionary.lookup(value)
+            if (!active || token != request) return@task
+            val engine = tts
+            if (!pronounce || engine == null || !ready ||
+                !runCatching { configureSpeech(engine, "en-US") }.getOrDefault(false)) {
+                dictionary.lookup(term)
+                return@task
+            }
+            val generation = ++token
+            fun openDictionary() {
+                if (generation != token || !active || isFinishing || isDestroyed) return
+                stopAudio()
+                dictionary.lookup(term)
+            }
+            lookupFinish = ::openDictionary
+            val result = runCatching {
+                engine.speak(term, TextToSpeech.QUEUE_FLUSH, null, generation.toString())
+            }.getOrDefault(TextToSpeech.ERROR)
+            if (result != TextToSpeech.SUCCESS) openDictionary()
+            else ui.postDelayed({ openDictionary() }, (2500L + 130L * term.length).coerceAtMost(12000L))
         }
     }
     private fun showLine(p: Progress, l: Script.Line) {
@@ -517,8 +598,8 @@ class StudyActivity : Activity() {
         }
         val english = StudyLine(text(l.en, 19), l.en)
         lines[l.id to "en-US"] = english
-        if (selecting) english.handles { lookup(l, it) }
-        else english.gestures({ pauseReading() }, { lookup(l, it) }, { seek(l, "en-US", it) })
+        if (selecting) english.handles { lookup(it) }
+        else english.gestures({ pauseReading() }, { lookup(it) }, { seek(l, "en-US", it) })
         val chinese = StudyLine(text(l.zh, 15), l.zh)
         lines[l.id to "zh-CN"] = chinese
         chinese.view.setOnLongClickListener { seek(l, "zh-CN", 0); true }
@@ -583,7 +664,7 @@ class StudyActivity : Activity() {
         button("帮助", options) {
             pauseReading()
             AlertDialog.Builder(this).setTitle("查词和播放")
-                .setMessage("轻点英文查有道，左右拖动查短语。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。自然读依赖语音引擎返回时间点，若只有整句变红，可切换到逐词读。")
+                .setMessage("轻点英文查有道，左右拖动查短语。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。默认逐词读，按词高亮和续读。自然读依赖引擎时间点。查词自动发音可在剧场首页关闭。")
                 .setPositiveButton("知道了", null)
                 .setNeutralButton("重选有道入口") { _, _ ->
                     prefs.edit().remove("youdaoEntry").apply()
@@ -594,7 +675,7 @@ class StudyActivity : Activity() {
     private fun settings() {
         pauseReading()
         prefs.edit().putBoolean("auto", auto).putBoolean("blind", blind).putBoolean("slow", slow)
-            .putBoolean("wordByWord", wordByWord).apply()
+            .putBoolean("wordModeV4", wordByWord).apply()
         render()
     }
     private fun render() {

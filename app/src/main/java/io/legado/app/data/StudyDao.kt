@@ -38,6 +38,6 @@ interface StudyDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun remember(word: StudyWord)
 
-    @Query("SELECT * FROM study_words ORDER BY updated DESC LIMIT 100")
-    fun recent(): List<StudyWord>
+    @Query("SELECT term FROM study_words GROUP BY term COLLATE NOCASE ORDER BY MAX(updated) DESC LIMIT 100")
+    fun recent(): List<String>
 }
