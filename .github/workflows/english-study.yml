@@ -25,10 +25,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Keep the first debug installation and its local progress intact
+      - name: Keep the earlier debug installations and its local progress intact
         run: |
-          sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.study2'/" app/build.gradle
-          sed -i 's/com\.legado\.app\.debug/com.legado.app.study2/g' app/google-services.json
+          sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.study3'/" app/build.gradle
+          sed -i 's/com\.legado\.app\.debug/com.legado.app.study3/g' app/google-services.json
           sed -i '/^        debug {/,/^        }/s/"@string\/app_name"/"@string\/english_study_title"/' app/build.gradle
       - name: Compile the ARM debug app and run the English study tests
         run: |

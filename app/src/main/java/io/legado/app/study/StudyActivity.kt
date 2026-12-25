@@ -142,7 +142,10 @@ class StudyActivity : Activity() {
                 if (isFinishing || isDestroyed) return@post
                 result.fold(done) {
                     stopAudio()
-                    toast(it.message ?: "读写失败，请重新打开")
+                    if (it is IllegalArgumentException && active) {
+                        AlertDialog.Builder(this).setTitle("剧本格式需要检查")
+                            .setMessage(it.message).setPositiveButton("知道了", null).show()
+                    } else toast(it.message ?: "读写失败，请重新打开")
                     if (state != null) render() else if (panel.childCount == 1) button("返回剧场") { shelf() }
                 }
             }
@@ -343,7 +346,7 @@ class StudyActivity : Activity() {
             }
             source to Script.parse(source)
         }) { (src, book) ->
-            val alerts = book.warnings.take(3).joinToString("\n")
+            val alerts = (listOf(book.repairSummary) + book.warnings.take(3)).filter { it.isNotBlank() }.joinToString("\n")
             AlertDialog.Builder(this).setTitle(book.title ?: "导入剧本")
                 .setMessage("共 " + book.scenes.size + " 幕，另存为独立副本。\n" + alerts)
                 .setPositiveButton("导入") { _, _ ->

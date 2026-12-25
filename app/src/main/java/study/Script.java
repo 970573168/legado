@@ -55,7 +55,12 @@ public final class Script {
         check(en!=null && !en.isEmpty() && !zh.isEmpty(),n,"需要英文 | 中文");
         return new String[]{en,zh};
     }
+    public String repairSummary="";
     public static Script parse(String input) {
+        try { return strict(input); }
+        catch (IllegalArgumentException badFormat) { return LooseScript.recover(input); }
+    }
+    static Script strict(String input) {
         Script book=new Script();
         Scene scene=null;
         int n=0;
