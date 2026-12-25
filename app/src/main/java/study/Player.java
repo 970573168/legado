@@ -17,8 +17,15 @@ public final class Player {
     public final Mode mode;
     public final String lineId;
     public final int part;
+    public final int offset;
+    private final String overrideLanguage;
     public final List<String> history;
     private Player(Script b,Scene s,Mode m,Phase p,String key,int part,List<String> history){
+        this(b,s,m,p,key,part,history,0,"");
+    }
+    private Player(Script b,Scene s,Mode m,Phase p,String key,int part,List<String> history,int offset,String lang){
+        this.offset=offset;
+        this.overrideLanguage=lang;
         book=b;scene=s;mode=m;phase=p;lineId=key;this.part=part;
         this.history=Collections.unmodifiableList(new ArrayList<>(history));
         verify();
@@ -34,12 +41,17 @@ public final class Player {
             case REPLY:case DELAY:require(scene.choices.contains(scene.find(lineId)));break;
             case WAIT:case END:require(lineId.isEmpty() && scene.end==(phase==Phase.END));break;
         }
+        require(overrideLanguage.isEmpty() || (speaking() && !bilingual() &&
+            (overrideLanguage.equals("en-US") || overrideLanguage.equals("zh-CN"))));
+        require(offset==0 || (speaking() && offset>0 && offset<text().length()
+            && !Character.isLowSurrogate(text().charAt(offset))));
         for(String id:history)require(book.scenes.containsKey(id));
     }
     private boolean bilingual(){return mode==Mode.EN_ZH || mode==Mode.ZH_EN;}
     public boolean speaking(){return phase==Phase.NARRATE || phase==Phase.REPLY;}
     public String language(){
         if(!speaking())return "";
+        if(!overrideLanguage.isEmpty())return overrideLanguage;
         return ((mode==Mode.EN || mode==Mode.EN_ZH)==(part==0))?"en-US":"zh-CN";
     }
     public String text(){
@@ -52,6 +64,19 @@ public final class Player {
         return new Player(b,s,m,Phase.NARRATE,s.lines.get(0).id,0,stack);
     }
     private Player at(Phase p,String key,int i){return new Player(book,scene,mode,p,key,i,history);}
+    /** A seek may replay any narration, but cannot commit an unselected answer. */
+    public Player seek(String id,String lang,int position){
+        require("en-US".equals(lang) || "zh-CN".equals(lang));
+        Line line=scene.find(id);
+        require(line!=null);
+        boolean reply=line.target!=null;
+        require(!reply || (id.equals(lineId) && (phase==Phase.REPLY || phase==Phase.DELAY)));
+        boolean english=lang.equals("en-US");
+        boolean firstEnglish=mode==Mode.EN || mode==Mode.EN_ZH;
+        int nextPart=bilingual() && firstEnglish!=english?1:0;
+        String once=!bilingual() && firstEnglish!=english?lang:"";
+        return new Player(book,scene,mode,reply?Phase.REPLY:Phase.NARRATE,id,nextPart,history,position,once);
+    }
     public Player choose(String id){
         if(phase!=Phase.WAIT || !scene.choices.contains(scene.find(id)))return this;
         return at(Phase.REPLY,id,0);
@@ -81,12 +106,14 @@ public final class Player {
         return new Player(book,prev,mode,Phase.WAIT,"",0,stack);
     }
     /** Replace current instance synchronously BEFORE stopping audio or cancelling a delay. */
-    public Player invalidate(){return at(phase,lineId,part);}
+    public Player invalidate(){return new Player(book,scene,mode,phase,lineId,part,history,offset,overrideLanguage);}
     public Player changeMode(Mode m){return new Player(book,scene,m,phase,lineId,0,history);}
     /** Store under a stable book key, alongside the source revision. Only IDs, no user text. */
     public String save(){
         StringBuilder out=new StringBuilder("1|").append(scene.id).append('|').append(phase)
-            .append('|').append(lineId).append('|').append(part).append('|').append(mode);
+            .append('|').append(lineId).append('|').append(part);
+        if(offset!=0 || !overrideLanguage.isEmpty())out.append(':').append(offset).append(':').append(overrideLanguage);
+        out.append('|').append(mode);
         for(String id:history)out.append('|').append(id);
         return out.toString();
     }
@@ -94,7 +121,10 @@ public final class Player {
     public static Player restore(Script book,String saved){
         String[] p=saved.split("\\|",-1);
         require(p.length>=6 && p.length<=206 && p[0].equals("1"));
+        String[] location=p[4].split(":",-1);
+        require(location.length==1 || location.length==3);
         return new Player(book,book.scenes.get(p[1]),Mode.valueOf(p[5]),Phase.valueOf(p[2]),
-            p[3],Integer.parseInt(p[4]),Arrays.asList(p).subList(6,p.length));
+            p[3],Integer.parseInt(location[0]),Arrays.asList(p).subList(6,p.length),
+            location.length==3?Integer.parseInt(location[1]):0,location.length==3?location[2]:"");
     }
 }

@@ -10,6 +10,7 @@ import android.view.*
 import android.widget.*
 import io.legado.app.data.*
 import study.English
+import study.ReadingText
 import study.Player.Mode
 import study.Player.Phase
 import study.Progress
@@ -24,6 +25,20 @@ class StudyActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private val dao get() = appDb.studyDao
     private lateinit var panel: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var header: LinearLayout
+    private lateinit var dock: LinearLayout
+    private val prefs by lazy { getSharedPreferences("study", MODE_PRIVATE) }
+    private val dictionary by lazy { Youdao(this) }
+    private val lines = mutableMapOf<Pair<String,String>, StudyLine>()
+    private var marked: StudyLine? = null
+    private var onRange: ((Int, Int) -> Unit)? = null
+    private var compact = false
+    private var selecting = false
+    private var wordByWord = false
+    private var visibleScene: String? = null
+    private var resumeOffset = 0
+    private var playButton: Button? = null
     private var entry: StudyEntry? = null
     private var state: Progress? = null
     private var busy = false
@@ -40,20 +55,43 @@ class StudyActivity : Activity() {
     private fun px(n: Int) = (n * dp).roundToInt()
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
-    private fun page(label: String) {
+    private fun page(label: String, scene: String? = null) {
+        val y = if (scene != null && visibleScene == scene && ::scroll.isInitialized) scroll.scrollY else 0
+        visibleScene = scene
+        lines.clear()
+        marked = null
+        playButton = null
+        header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(12), px(3), px(12), 0)
+        }
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(18), px(24), px(18), px(36))
+            setPadding(px(18), px(8), px(18), px(36))
         }
-        setContentView(ScrollView(this).apply {
-            addView(panel)
+        scroll = ScrollView(this).apply { addView(panel) }
+        dock = LinearLayout(this).apply {
+            elevation = px(4).toFloat()
+            setBackgroundColor(android.graphics.Color.rgb(37, 46, 58))
+        }
+        setContentView(FrameLayout(this).apply {
+            addView(LinearLayout(this@StudyActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(header, -1, -2)
+                addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            }, -1, -1)
+            addView(dock, FrameLayout.LayoutParams(px(144), -2, Gravity.BOTTOM or Gravity.END).apply {
+                marginEnd = px(12)
+                bottomMargin = px(10)
+            })
             if (Build.VERSION.SDK_INT >= 30) setOnApplyWindowInsetsListener { v, insets ->
                 val pad = insets.getInsets(WindowInsets.Type.systemBars())
                 v.setPadding(pad.left, pad.top, pad.right, pad.bottom)
                 insets
             }
         })
-        text(label, 22).setTypeface(null, Typeface.BOLD)
+        if (scene == null) text(label, 22).setTypeface(null, Typeface.BOLD)
+        if (y > 0) scroll.apply { post { scrollTo(0, y) } }
     }
     private fun text(s: String, size: Int = 16) = TextView(this).apply {
         text = s
@@ -61,15 +99,27 @@ class StudyActivity : Activity() {
         setPadding(0, px(6), 0, px(6))
         panel.addView(this)
     }
-    private fun row() = LinearLayout(this).also { panel.addView(it) }
-    private fun button(s: String, parent: LinearLayout = panel, action: () -> Unit) {
+    private fun row(parent: LinearLayout = panel) = LinearLayout(this).also { parent.addView(it) }
+    private fun button(s: String, parent: LinearLayout = panel, action: () -> Unit): Button {
         val b = Button(this).apply {
             text = s
             isAllCaps = false
+            if (parent !== panel) {
+                minWidth = 0
+                minimumWidth = 0
+                textSize = 14f
+                setPadding(px(3), 0, px(3), 0)
+            }
+            if (parent === dock) {
+                setTextColor(android.graphics.Color.WHITE)
+                setBackgroundResource(android.R.drawable.list_selector_background)
+                minimumHeight = px(48)
+            }
             setOnClickListener { if (!busy) action() }
         }
         if (parent === panel) parent.addView(b, -1, -2)
         else parent.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+        return b
     }
     private fun <T> task(work: () -> T, done: (T) -> Unit) {
         if (busy) return
@@ -91,7 +141,8 @@ class StudyActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         page("英语剧场")
-        val prefs = getSharedPreferences("study", MODE_PRIVATE)
+        compact = prefs.getBoolean("compact", true)
+        wordByWord = prefs.getBoolean("wordByWord", false)
         blind = prefs.getBoolean("blind", false)
         auto = prefs.getBoolean("auto", true)
         slow = prefs.getBoolean("slow", false)
@@ -99,6 +150,11 @@ class StudyActivity : Activity() {
             ready = status == TextToSpeech.SUCCESS
             if (ready) tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String) {}
+                override fun onRangeStart(id: String, start: Int, end: Int, frame: Int) {
+                    ui.post {
+                        if (active && token.toString() == id && onFinish != null) onRange?.invoke(start, end)
+                    }
+                }
                 override fun onDone(id: String) = complete(id, true)
                 @Deprecated("Required by Android")
                 override fun onError(id: String) = complete(id, false)
@@ -115,6 +171,7 @@ class StudyActivity : Activity() {
     override fun onResume() { super.onResume(); active = true }
     override fun onPause() {
         active = false
+        rememberPosition()
         stopAudio()
         if (state != null && !busy) render()
         super.onPause()
@@ -127,6 +184,7 @@ class StudyActivity : Activity() {
     }
     private fun shelf() {
         stopAudio()
+        selecting = false
         entry = null
         state = null
         page("英语剧场")
@@ -149,7 +207,7 @@ class StudyActivity : Activity() {
                 if (words.isEmpty()) text("在剧本中短按英文单词即可查词。")
                 words.forEach { w ->
                     text(w.term + " · " + w.title + " / " + w.scene, 17).setTypeface(null, Typeface.BOLD)
-                    text(w.english + "\n" + w.chinese).setOnClickListener { say(w.english, "en-US") {} }
+                    text(w.english + "\n" + w.chinese).setOnClickListener { stopAudio(); say(w.english, "en-US") {} }
                 }
             }
         }
@@ -172,6 +230,12 @@ class StudyActivity : Activity() {
         task({ Progress.restore(e.bookKey, e.source, e.checkpoint) }) {
             entry = e
             state = it
+            val key = "pause:" + e.bookKey
+            val saved = prefs.getString(key, null)
+            resumeOffset = if (it.player.speaking() && saved != null &&
+                saved.substringBefore(':') == e.checkpoint.substringAfterLast('\n')) {
+                saved.substringAfter(':').toIntOrNull()?.takeIf { n -> n in it.player.text().indices } ?: it.player.offset
+            } else it.player.offset
             render()
         }
     }
@@ -216,10 +280,27 @@ class StudyActivity : Activity() {
         }) {
             entry = it
             state = next
+            resumeOffset = next.player.offset
+            prefs.edit().remove("pause:" + e.bookKey).apply()
             if (resume && generation == token && active) play() else render()
         }
     }
+    private fun rememberPosition() {
+        val e = entry ?: return
+        if (state?.player?.speaking() == true) {
+            val value = e.checkpoint.substringAfterLast('\n') + ":" + resumeOffset
+            prefs.edit().putString("pause:" + e.bookKey, value).apply()
+        }
+    }
+    private fun pauseReading() {
+        rememberPosition()
+        stopAudio()
+        if (state?.player?.speaking() == true || state?.player?.phase == Phase.DELAY) playButton?.text = "播放"
+    }
     private fun stopAudio() {
+        onRange = null
+        marked?.clear()
+        marked = null
         token++
         onFinish = null
         playing = false
@@ -230,6 +311,9 @@ class StudyActivity : Activity() {
             if (!active || id != token.toString()) return@post
             val finish = onFinish ?: return@post
             onFinish = null
+            onRange = null
+            marked?.clear()
+            marked = null
             if (ok) finish() else failedVoice()
         }
     }
@@ -238,7 +322,8 @@ class StudyActivity : Activity() {
         toast("朗读不可用，请检查离线语音包或手动继续")
         if (state != null) render()
     }
-    private fun say(s: String, lang: String, finish: () -> Unit) {
+    private fun say(s: String, lang: String, target: StudyLine? = null, offset: Int = 0,
+                    track: Boolean = false, finish: () -> Unit) {
         if (!active) return
         val engine = tts
         if (!ready || engine == null) return failedVoice()
@@ -247,42 +332,94 @@ class StudyActivity : Activity() {
         }.maxByOrNull { if (it.locale.toLanguageTag() == lang) 1 else 0 }
         if (voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS) return failedVoice()
         engine.setSpeechRate(if (slow) 0.75f else 1f)
-        val id = (++token).toString()
-        onFinish = finish
-        if (engine.speak(English.forSpeech(s), TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS)
-            failedVoice()
+        val mapped = ReadingText(s, offset)
+        if (mapped.speech.isBlank()) { finish(); return }
+        fun mark(a: Int, b: Int) {
+            if (track) resumeOffset = a
+            marked = target
+            target?.mark(a, b)
+            val v = target?.view ?: return
+            if (v.layout != null) revealWord(v, a)
+            else v.post { if (v.isAttachedToWindow && marked === target) revealWord(v, a) }
+        }
+        fun emit(phrase: String, done: () -> Unit) {
+            val id = (++token).toString()
+            onFinish = done
+            if (engine.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS)
+                failedVoice()
+        }
+        // A voice without timing metadata can still give exact word cues in this mode.
+        if (wordByWord && lang == "en-US") {
+            val chunks = Regex("\\S+").findAll(mapped.speech).iterator()
+            fun step() {
+                if (!chunks.hasNext()) { finish(); return }
+                val chunk = chunks.next()
+                mapped.highlight(chunk.range.first, chunk.range.last + 1)?.let { mark(it.start, it.end) }
+                emit(chunk.value) { step() }
+            }
+            step()
+        } else {
+            marked = target
+            target?.initial(offset)
+            target?.view?.let { v -> v.post { if (v.isAttachedToWindow && marked === target) revealWord(v, offset) } }
+            var hasCue = false
+            onRange = { a, b -> mapped.highlight(a, b)?.let { hasCue = true; mark(it.start, it.end) } }
+            emit(mapped.speech, finish)
+            val generation = token
+            // Keep the first word visible during seek. Fall back to line highlighting
+            // only if the engine provides no usable ranges.
+            ui.postDelayed({
+                if (token == generation && onFinish != null && !hasCue)
+                    target?.mark(offset, s.length)
+            }, 850)
+        }
+    }
+    private fun revealWord(v: TextView, offset: Int) {
+        val layout = v.layout ?: return
+        val row = layout.getLineForOffset(offset)
+        val y = v.top + v.totalPaddingTop + layout.getLineTop(row)
+        val end = v.top + v.totalPaddingTop + layout.getLineBottom(row)
+        if (y < scroll.scrollY || end > scroll.scrollY + scroll.height - px(if (compact) 74 else 10))
+            scroll.smoothScrollTo(0, (y - scroll.height / 3).coerceAtLeast(0))
     }
     private fun play() {
         val p = state ?: return
         stopAudio()
+        selecting = false
         playing = p.player.speaking() || p.player.phase == Phase.DELAY
         render()
         if (p.player.speaking()) {
-            say(p.player.text(), p.player.language()) { commit(p.spoken(), auto) }
+            val lang = p.player.language()
+            say(p.player.text(), lang, lines[p.player.lineId to lang], resumeOffset, true) {
+                commit(p.spoken(), auto)
+            }
         } else if (p.player.phase == Phase.DELAY) {
             val current = token
             ui.postDelayed({ if (active && current == token) commit(p.elapsed(), auto) }, 1000)
+        }
+    }
+    private fun seek(line: Script.Line, lang: String, offset: Int) {
+        val p = state ?: return
+        if (busy) return
+        pauseReading()
+        if (line.target != null && p.player.phase == Phase.WAIT) {
+            // An unselected reply is an audition. Only its separate button chooses it.
+            say(if (lang == "en-US") line.en else line.zh, lang, lines[line.id to lang], offset) {}
+        } else {
+            lines[line.id to lang]?.initial(offset)
+            commit(p.seek(line.id, lang, offset), true)
         }
     }
     private fun lookup(line: Script.Line, value: String) {
         if (busy) return
         val e = entry ?: return
         val p = state ?: return
-        stopAudio()
-        render()
+        pauseReading()
         val word = StudyWord(e.bookKey, p.player.scene.id, line.id, value, e.title,
             line.role, line.en, line.zh, System.currentTimeMillis())
         task({ dao.remember(word) }) {
             if (!active) return@task
-            val i = Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
-                .putExtra(Intent.EXTRA_PROCESS_TEXT, value)
-                .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
-            runCatching { startActivity(i) }.onFailure {
-                AlertDialog.Builder(this).setTitle(value).setMessage(line.zh)
-                    .setPositiveButton("复制") { _, _ ->
-                        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("英语", value))
-                    }.setNegativeButton("关闭", null).show()
-            }
+            dictionary.lookup(value)
         }
     }
     private fun showLine(p: Progress, l: Script.Line) {
@@ -290,70 +427,97 @@ class StudyActivity : Activity() {
         text((if (current) "▶  " else "") + l.role, 14)
         if (blind && l.target == null && !p.revealed.contains(p.player.scene.id + "/" + l.id)) {
             val r = row()
-            button("重听", r) { stopAudio(); render(); say(l.en, "en-US") {} }
+            button("重听", r) { pauseReading(); say(l.en, "en-US") {} }
             button("揭晓原文", r) { commit(p.reveal(l.id), false) }
             return
         }
-        val v = text(l.en, 19)
-        if (current) v.setTypeface(null, Typeface.BOLD)
-        var offset = -1
-        v.setOnTouchListener { _, event ->
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) offset = v.getOffsetForPosition(event.x, event.y)
-            false
-        }
-        v.setOnClickListener {
-            val word = English.words(l.en).firstOrNull { it.contains(offset) || it.end == offset }
-            if (word != null) lookup(l, word.text(l.en))
-        }
-        v.setOnLongClickListener {
-            if (!busy) { stopAudio(); render(); say(l.en, "en-US") {} }
-            true
-        }
-        text(l.zh, 15).setOnLongClickListener {
-            if (!busy) { stopAudio(); render(); say(l.zh, "zh-CN") {} }
-            true
-        }
+        val english = StudyLine(text(l.en, 19), l.en)
+        lines[l.id to "en-US"] = english
+        if (selecting) english.handles { lookup(l, it) }
+        else english.gestures({ pauseReading() }, { lookup(l, it) }, { seek(l, "en-US", it) })
+        val chinese = StudyLine(text(l.zh, 15), l.zh)
+        lines[l.id to "zh-CN"] = chinese
+        chinese.view.setOnLongClickListener { seek(l, "zh-CN", 0); true }
     }
-    private fun render() {
-        val p = state ?: return
+    private fun toolbar(p: Progress) {
+        header.removeAllViews()
+        dock.removeAllViews()
+        dock.visibility = if (compact) View.VISIBLE else View.GONE
+        header.visibility = if (compact) View.GONE else View.VISIBLE
+        panel.setPadding(px(18), px(8), px(18), px(if (compact) 84 else 36))
         val cursor = p.player
-        page(entry?.title.orEmpty())
-        text(position(p), 14)
-        val top = row()
-        button("剧场", top) { shelf() }
-        button("上一幕", top) { commit(p.back(), false) }
-        val modes = arrayOf("英文", "中文", "英中", "中英")
-        button(modes[cursor.mode.ordinal], top) {
-            stopAudio()
+        val top = if (compact) dock else row(header)
+        button(if (compact) "菜单" else "收起", top) {
+            compact = !compact
+            prefs.edit().putBoolean("compact", compact).apply()
+            toolbar(p)
+        }
+        playButton = if (cursor.speaking() || cursor.phase == Phase.DELAY) {
+            button(if (playing) "暂停" else "播放", top) {
+                if (playing) { pauseReading(); render() } else play()
+            }
+        } else button("重听本幕", top) {
+            val first = cursor.scene.lines.first()
+            seek(first, if (cursor.mode == Mode.ZH || cursor.mode == Mode.ZH_EN) "zh-CN" else "en-US", 0)
+        }
+        if (compact) return
+        button(if (selecting) "退出框选" else "框选", top) {
+            pauseReading()
+            selecting = !selecting
             render()
+        }
+        button("剧场", top) { rememberPosition(); shelf() }
+        header.addView(TextView(this).apply {
+            text = entry?.title.orEmpty() + " · " + position(p)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        val nav = row(header)
+        button("上一幕", nav) { commit(p.back(), false) }
+        val modes = arrayOf("英文", "中文", "英中", "中英")
+        button(modes[cursor.mode.ordinal], nav) {
+            pauseReading()
             AlertDialog.Builder(this).setTitle("朗读顺序").setItems(modes) { _, i ->
                 commit(p.changeMode(Mode.values()[i]), false)
             }.show()
         }
-        val options = row()
-        fun settings() {
-            stopAudio()
-            getSharedPreferences("study", MODE_PRIVATE).edit().putBoolean("auto", auto)
-                .putBoolean("blind", blind).putBoolean("slow", slow).apply()
-            render()
-        }
-        button(if (slow) "0.75×" else "1.0×", options) { slow = !slow; settings() }
-        button(if (blind) "盲听" else "对照", options) { blind = !blind; settings() }
+        button(if (slow) "0.75×" else "1.0×", nav) { slow = !slow; settings() }
+        button(if (blind) "盲听" else "对照", nav) { blind = !blind; settings() }
+        val options = row(header)
         button(if (auto) "连播" else "手动", options) { auto = !auto; settings() }
-        if (cursor.speaking() || cursor.phase == Phase.DELAY) {
-            val controls = row()
-            button(if (playing) "暂停" else "播放", controls) {
-                if (playing) { stopAudio(); render() } else play()
-            }
-            button(if (cursor.phase == Phase.DELAY) "进入下一幕" else "跳过当前语音", controls) {
+        button(if (wordByWord) "逐词读" else "自然读", options) { wordByWord = !wordByWord; settings() }
+        if (cursor.speaking() || cursor.phase == Phase.DELAY)
+            button(if (cursor.speaking()) "跳过" else "下一幕", options) {
                 commit(if (cursor.speaking()) p.spoken() else p.elapsed(), false)
             }
-            if (cursor.phase == Phase.NARRATE) button("直接看完本幕") {
-                var q = p
-                while (q.player.phase == Phase.NARRATE) q = q.spoken()
-                commit(q, false)
-            }
+        if (cursor.phase == Phase.NARRATE) button("看选项", options) {
+            var q = p
+            while (q.player.phase == Phase.NARRATE) q = q.spoken()
+            commit(q, false)
         }
+        button("帮助", options) {
+            AlertDialog.Builder(this).setTitle("查词和播放")
+                .setMessage("轻点英文查有道，左右拖动查短语。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。自然读依赖语音引擎返回时间点，若只有整句变红，可切换到逐词读。")
+                .setPositiveButton("知道了", null)
+                .setNeutralButton("重选有道入口") { _, _ ->
+                    prefs.edit().remove("youdaoEntry").apply()
+                    toast("下次查词时将重新检测有道入口")
+                }.show()
+        }
+    }
+    private fun settings() {
+        pauseReading()
+        prefs.edit().putBoolean("auto", auto).putBoolean("blind", blind).putBoolean("slow", slow)
+            .putBoolean("wordByWord", wordByWord).apply()
+        render()
+    }
+    private fun render() {
+        val p = state ?: return
+        val cursor = p.player
+        page(entry?.title.orEmpty(), cursor.scene.id)
+        toolbar(p)
+        if (selecting) text("长按英文，拖动手柄后点「有道查词」", 14)
+
         cursor.scene.lines.forEach { showLine(p, it) }
         when (cursor.phase) {
             Phase.WAIT -> {
@@ -366,6 +530,9 @@ class StudyActivity : Activity() {
             Phase.REPLY, Phase.DELAY -> showLine(p, cursor.scene.find(cursor.lineId))
             Phase.END -> text("本条路线已结束，可返回上一幕重新选择。")
             else -> Unit
+        }
+        if (!playing && cursor.speaking() && !selecting) {
+            lines[cursor.lineId to cursor.language()]?.initial(resumeOffset)
         }
     }
 }

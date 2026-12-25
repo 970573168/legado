@@ -84,6 +84,7 @@ public final class Progress {
     private Progress with(Player p){
         return player==p?this:new Progress(edition,p,visited,revealed,route,"");
     }
+    public Progress seek(String id,String lang,int offset){return with(player.seek(id,lang,offset));}
     public Progress choose(String choiceId){return with(player.choose(choiceId));}
     public Progress spoken(){return with(player.spoken());}
     public Progress changeMode(Mode mode){return with(player.changeMode(mode));}
