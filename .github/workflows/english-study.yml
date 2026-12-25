@@ -28,11 +28,16 @@ jobs:
       - name: Compile the ARM debug app and run the English study tests
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=3 -ParmOnly=true :app:assembleAppDebug :app:testAppDebugUnitTest --tests study.EnglishStudyTest
+          ./gradlew --no-daemon --max-workers=3 -ParmOnly=true -PstudyDebugApi26=true :app:assembleAppDebug :app:testAppDebugUnitTest --tests study.EnglishStudyTest
       - name: Collect APK and checksum
         run: |
           mkdir output
           find app/build/outputs/apk -name '*.apk' -exec cp {} output/ \;
+          buildtools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          for file in output/*.apk; do
+            "$buildtools/apksigner" verify --verbose "$file"
+            "$buildtools/aapt" dump badging "$file" | grep -E '^(package:|sdkVersion:|native-code:)'
+          done
           cd output
           sha256sum *.apk | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@v7

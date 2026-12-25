@@ -74,7 +74,8 @@ android {
     }
     defaultConfig {
         applicationId "com.legado.app"
-        minSdk 23
+        // Unshrunk HtmlUnit calls MethodHandle.invoke on the study debug build.
+        minSdk (project.hasProperty('studyDebugApi26') ? 26 : 23)
         targetSdk 36
         versionCode = versionCodeValue
         versionName version
