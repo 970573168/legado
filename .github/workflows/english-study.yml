@@ -64,6 +64,11 @@ jobs:
       - name: Build the Android launch test
         run: |
           ./gradlew --no-daemon --max-workers=3 -ParmOnly=false -PstudyDebugApi26=true :app:assembleAppDebugAndroidTest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Study-launch-test
+          if-no-files-found: error
+          path: app/build/outputs/apk/androidTest/**/*.apk
       - name: Launch the theater, open a script, toggle translation and return on Android 16
         timeout-minutes: 12
         run: |
@@ -71,9 +76,19 @@ jobs:
           sudo setfacl -m "u:$USER:rw" /dev/kvm || sudo chown "$USER" /dev/kvm
           image='system-images;android-36;google_apis;x86_64'
           sdkmanager --install "emulator" "$image"
-          echo no | avdmanager create avd --force -n study -k "$image"
-          emulator @study -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 > /tmp/emu.log 2>&1 &
-          trap 'tail -40 /tmp/emu.log; adb logcat -b crash -d | tail -80; adb emu kill || true' EXIT
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd --force -n study -k "$image" --device pixel_6 -p "$ANDROID_AVD_HOME/study.avd" <<< no
+          test -f "$ANDROID_AVD_HOME/study.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-36\n' "$ANDROID_AVD_HOME/study.avd" > "$ANDROID_AVD_HOME/study.ini"
+          emulator -list-avds | grep -Fx study
+          df -h "$HOME"
+          emulator @study -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader -memory 3072 -cores 2 > /tmp/emu.log 2>&1 &
+          emu_pid=$!
+          trap 'tail -50 /tmp/emu.log; timeout 5 adb logcat -b crash -d | tail -80 || true; timeout 5 adb emu kill || true' EXIT
+          sleep 5
+          kill -0 "$emu_pid"
           timeout 180 adb wait-for-device
           timeout 240 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
           adb shell input keyevent 82
@@ -81,5 +96,5 @@ jobs:
           adb install -t "$(find app/build/outputs/apk/androidTest -name '*.apk' | head -1)"
           runner="$(adb shell pm list instrumentation | sed -n 's/^instrumentation:\(.*\) (target=com.legado.app.study51).*/\1/p' | tr -d '\r')"
           test -n "$runner"
-          adb shell am instrument -w -e class io.legado.app.study.StudyLaunchTest "$runner" | tee /tmp/launch.txt
+          timeout 120 adb shell am instrument -w -e class io.legado.app.study.StudyLaunchTest "$runner" | tee /tmp/launch.txt
           grep -F 'OK (1 test)' /tmp/launch.txt
