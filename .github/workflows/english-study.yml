@@ -27,15 +27,15 @@ jobs:
           java-version: '21'
       - name: Keep the earlier debug installations and its local progress intact
         run: |
-          sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.study5'/" app/build.gradle
-          sed -i 's/com\.legado\.app\.debug/com.legado.app.study5/g' app/google-services.json
+          sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.study51'/" app/build.gradle
+          sed -i 's/com\.legado\.app\.debug/com.legado.app.study51/g' app/google-services.json
           sed -i '/^        debug {/,/^        }/s/"@string\/app_name"/"@string\/english_study_title"/' app/build.gradle
-      - name: Compile the ARM debug app and run the English study tests
+      - name: Compile the universal debug app and run the English study tests
         run: |
           # Resolve R8 directly from its upstream repository, not Maven Central.
           sed -i '0,/mavenCentral()/s/mavenCentral()/mavenCentral { content { excludeModule("com.android.tools", "r8") } }/' settings.gradle
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=3 -ParmOnly=true -PstudyDebugApi26=true :app:assembleAppDebug :app:testAppDebugUnitTest --tests study.EnglishStudyTest
+          ./gradlew --no-daemon --max-workers=3 -ParmOnly=false -PstudyDebugApi26=true :app:assembleAppDebug :app:testAppDebugUnitTest --tests study.EnglishStudyTest
       - name: Collect APK and checksum
         run: |
           mkdir output
@@ -61,3 +61,25 @@ jobs:
           path: |
             app/schemas/io.legado.app.data.AppDatabase/114.json
             app/build/test-results/testAppDebugUnitTest/TEST-study.*.xml
+      - name: Build the Android launch test
+        run: |
+          ./gradlew --no-daemon --max-workers=3 -ParmOnly=false -PstudyDebugApi26=true :app:assembleAppDebugAndroidTest
+      - name: Launch the theater, open a script, toggle translation and return on Android 16
+        timeout-minutes: 12
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sudo setfacl -m "u:$USER:rw" /dev/kvm || sudo chown "$USER" /dev/kvm
+          image='system-images;android-36;google_apis;x86_64'
+          sdkmanager --install "emulator" "$image"
+          echo no | avdmanager create avd --force -n study -k "$image"
+          emulator @study -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 > /tmp/emu.log 2>&1 &
+          trap 'tail -40 /tmp/emu.log; adb logcat -b crash -d | tail -80; adb emu kill || true' EXIT
+          timeout 180 adb wait-for-device
+          timeout 240 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
+          adb shell input keyevent 82
+          adb install -t output/*.apk
+          adb install -t "$(find app/build/outputs/apk/androidTest -name '*.apk' | head -1)"
+          runner="$(adb shell pm list instrumentation | sed -n 's/^instrumentation:\(.*\) (target=com.legado.app.study51).*/\1/p' | tr -d '\r')"
+          test -n "$runner"
+          adb shell am instrument -w -e class io.legado.app.study.StudyLaunchTest "$runner" | tee /tmp/launch.txt
+          grep -F 'OK (1 test)' /tmp/launch.txt

@@ -81,7 +81,6 @@ class StudyActivity : Activity() {
         if (visibleScene != scene || scene == null) translationOverrides.clear()
         translationViews.clear()
         visibleScene = scene
-        applyImmersion()
         lines.clear()
         marked = null
         playButton = null
@@ -114,6 +113,9 @@ class StudyActivity : Activity() {
                 insets
             }
         })
+        // The first page is created before PhoneWindow has installed its decor.
+        // Focus handles the initial attach. Subsequent pages can reuse the attached window.
+        if (hasWindowFocus()) applyImmersion()
         if (scene == null) text(label, 22).setTypeface(null, Typeface.BOLD)
         if (y > 0) scroll.apply { post { scrollTo(0, y) } }
     }
@@ -278,9 +280,10 @@ class StudyActivity : Activity() {
     }
     @Suppress("DEPRECATION")
     private fun applyImmersion() {
+        if (!::scroll.isInitialized || !scroll.isAttachedToWindow || isFinishing || isDestroyed) return
         val hide = immersive && visibleScene != null
         if (Build.VERSION.SDK_INT >= 30) {
-            window.insetsController?.let { bars ->
+            scroll.windowInsetsController?.let { bars ->
                 if (hide) {
                     bars.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                     bars.hide(WindowInsets.Type.statusBars())
@@ -293,7 +296,7 @@ class StudyActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applyImmersion()
     }
-    override fun onResume() { super.onResume(); active = true; applyImmersion() }
+    override fun onResume() { super.onResume(); active = true }
     override fun onPause() {
         active = false
         rememberPosition()
