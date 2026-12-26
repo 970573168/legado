@@ -7,14 +7,14 @@ import java.util.regex.*;
 final class LooseScript {
     private static final Pattern FENCE = Pattern.compile("^(?:```+|~~~+)\\s*(?:plaintext|plain text|markdown|md|text|txt)?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern HEAD = Pattern.compile("(?i)^(?:#{1,6}\\s*)?[=＝]{2,}\\s*幕\\s*ID\\s*[:：]\\s*([A-Za-z0-9_.-]+)\\s*[=＝]{2,}$");
-    private static final Pattern META = Pattern.compile("(?i)^[【［\\[]\\s*(剧本\\s*ID|标题|BGM|音效)\\s*[:：]\\s*(.+?)[】］\\]]$");
+    private static final Pattern META = Pattern.compile("(?i)^[【［\\[]\\s*(剧本\\s*ID|标题|主角|BGM|音效)\\s*[:：]\\s*(.+?)[】］\\]]$");
     private static final Pattern CUE = Pattern.compile("^[【［\\[]\\s*(背景|旁白|结束)\\s*[】］\\]]\\s*[:：]?\\s*");
     private static final Pattern ROLE = Pattern.compile("(?i)^npc\\s*(?=[（(:：])");
     private static final Pattern KEY = Pattern.compile("([｛{])\\s*([A-Za-z0-9_.-]+)\\s*[｝}]");
     private static final Pattern ARROW = Pattern.compile("(?:[-－–—=＝]+\\s*[>＞]|→|⇒|➜)\\s*([A-Za-z0-9_.-]+)$");
-    private static final Pattern START = Pattern.compile("^(?:\\[背景\\]|NPC(?:[（(][^）)]*[）)])?\\s*[:：]|>)");
+    private static final Pattern START = Pattern.compile("^(?:\\[背景\\]|(?:NPC|回应)(?:[（(][^）)]*[）)])?\\s*[:：]|>)");
     private static final Pattern ERROR = Pattern.compile("^第 (\\d+) 行");
-    private static final Pattern BLOCK = Pattern.compile("^(?:#|=|＞|>|\\[|【|［|[-*_]{3,}$|```|~~~|(?i:npc)\\b)");
+    private static final Pattern BLOCK = Pattern.compile("^(?:#|=|＞|>|\\[|【|［|[-*_]{3,}$|```|~~~|回应|(?i:npc)\\b)");
     private static final Pattern DIVIDER = Pattern.compile("(?<!\\\\)[|｜]");
 
     private static String normalize(String line) {

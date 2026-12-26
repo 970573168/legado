@@ -27,8 +27,8 @@ jobs:
           java-version: '21'
       - name: Keep the earlier debug installations and its local progress intact
         run: |
-          sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.study4'/" app/build.gradle
-          sed -i 's/com\.legado\.app\.debug/com.legado.app.study4/g' app/google-services.json
+          sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.study5'/" app/build.gradle
+          sed -i 's/com\.legado\.app\.debug/com.legado.app.study5/g' app/google-services.json
           sed -i '/^        debug {/,/^        }/s/"@string\/app_name"/"@string\/english_study_title"/' app/build.gradle
       - name: Compile the ARM debug app and run the English study tests
         run: |

@@ -1,0 +1,54 @@
+package study;
+import java.nio.file.*;
+import java.nio.charset.StandardCharsets;
+import static study.Player.*;
+
+final class InteractionChecks {
+    static int count;
+    static void ok(boolean ok){if(!ok)throw new AssertionError("interaction "+count);count++;}
+    static String read(String name)throws Exception{
+        return new String(Files.readAllBytes(Paths.get("src/main/assets/study_"+name)),StandardCharsets.UTF_8);
+    }
+    static Progress finishLine(Progress p){
+        while(p.player.speaking())p=p.spoken();
+        return p;
+    }
+    public static void main(String[] args)throws Exception{
+        String src=read("date.md"),prompt=read("prompt.txt");
+        Script example=Script.strict(prompt.substring(prompt.indexOf("[剧本ID:"),prompt.lastIndexOf("[结束]")+4));
+        ok(example.first().reactions.size()==3 && example.warnings.isEmpty());
+        ok(Script.parse(src.replace("回应(Maya):","回应（Maya）：").replace("->","⇒")).first().reactions.size()==3);
+        for(String first:new String[]{"a","b","c"}){
+            Progress wait=finishLine(Progress.start("test",src,Mode.EN_ZH));
+            ok(wait.player.phase==Phase.WAIT && wait.player.book.hero.equals("Kai"));
+            Progress reply=wait.choose(first);
+            ok(reply.player.text().equals(reply.player.scene.find(first).en));
+            Progress reaction=reply.spoken().spoken();
+            ok(reaction.player.phase==Phase.REACTION && reaction.player.lineId.equals("r"+first));
+            ok(reaction.back().save().equals(wait.save()));
+            Progress sought=reaction.seek("r"+first,"en-US",1);
+            Progress restored=Progress.restore("test",src,sought.save());
+            ok(restored.player.offset==1 && restored.player.selected().id.equals(first));
+            ok(restored.spoken().player.language().equals("zh-CN"));
+            Progress next=finishLine(restored).elapsed();
+            ok(next.player.scene.id.equals("s2") && next.previousExchange().get(1).id.equals("r"+first));
+            ok(next.back().player.phase==Phase.WAIT);
+            for(String second:new String[]{"a","b","c"}){
+                Progress end=finishLine(finishLine(finishLine(next).choose(second)).elapsed());
+                ok(end.player.phase==Phase.END && end.player.scene.id.equals("s3"));
+                ok(end.previousExchange().get(1).id.equals("r"+second));
+                ok(Progress.restore("test",src,end.save()).replay().size()==11);
+            }
+        }
+        String line="Stay, stay! Let's go.";
+        NaturalCue cue=new NaturalCue(line,0);
+        ok(cue.estimate(0).start==0);
+        ok(cue.exact(new English.Span(0,10))==null && !cue.hasTiming());
+        ok(cue.estimate(500).start==6);
+        ok(cue.exact(new English.Span(12,15)).text(line).equals("Let's"));
+        ok(cue.estimate(5000)==null && cue.hasTiming());
+        ok(NaturalCue.ends(line,6).size()==2 && NaturalCue.ends(line,12).size()==1);
+        ok(new NaturalCue(line,6).estimate(0).start==6);
+        System.out.println("Interaction PASS: "+count+" assertions");
+    }
+}

@@ -54,7 +54,7 @@ public final class Progress {
             book=Script.parse(source);id=book.id==null?"":book.id;
             for(Scene scene:book.scenes.values()){
                 StringBuilder value=new StringBuilder();
-                for(List<Line> lines:Arrays.asList(scene.lines,scene.choices)){
+                for(List<Line> lines:Arrays.asList(scene.lines,scene.choices,new ArrayList<>(scene.reactions.values()))){
                     for(Line line:lines){
                         if(line.id.startsWith("@"))anonymous.add(scene.id);
                         for(String part:Arrays.asList(line.id,line.role,line.en,line.zh,line.target==null?"":line.target))
@@ -110,22 +110,36 @@ public final class Progress {
         return out.toString();
     }
     public Progress back(){
-        if(player.phase==Phase.REPLY || player.phase==Phase.DELAY || route.isEmpty())return with(player.back());
+        if(player.selected()!=null || route.isEmpty())return with(player.back());
         List<String> jumps=new ArrayList<>(route);
         String prev=sceneOf(jumps.remove(jumps.size()-1));
         Player p=Player.restore(edition.book,"1|"+prev+"|WAIT||0|"+player.mode+frames(jumps));
         return new Progress(edition,p,visited,revealed,Collections.unmodifiableList(jumps),"");
     }
     /** Include only the selected answers and the scenes they actually visited. */
+    public List<Line> previousExchange(){
+        if(route.isEmpty())return Collections.emptyList();
+        String jump=route.get(route.size()-1);
+        Scene s=edition.book.scenes.get(sceneOf(jump));
+        Line c=s.find(lineOf(jump)), r=s.reactions.get(c.id);
+        return r==null?Collections.singletonList(c):Arrays.asList(c,r);
+    }
     public List<Line> replay(){
         List<Line> result=new ArrayList<>();
         for(String jump:route){
             Scene s=edition.book.scenes.get(sceneOf(jump));
             result.addAll(s.lines);
             result.add(s.find(lineOf(jump)));
+            Line response=s.reactions.get(lineOf(jump));
+            if(response!=null)result.add(response);
         }
         result.addAll(player.scene.lines);
-        if(player.phase==Phase.REPLY || player.phase==Phase.DELAY)result.add(player.scene.find(player.lineId));
+        Line selected=player.selected();
+        if(selected!=null){
+            result.add(selected);
+            Line response=player.scene.reactions.get(selected.id);
+            if(response!=null && player.phase!=Phase.REPLY)result.add(response);
+        }
         return Collections.unmodifiableList(result);
     }
 

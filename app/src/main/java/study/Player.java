@@ -10,7 +10,7 @@ import static study.Script.*;
  */
 public final class Player {
     public enum Mode { EN, ZH, EN_ZH, ZH_EN }
-    public enum Phase { NARRATE, WAIT, REPLY, DELAY, END }
+    public enum Phase { NARRATE, WAIT, REPLY, REACTION, DELAY, END }
     public final Script book;
     public final Scene scene;
     public final Phase phase;
@@ -38,6 +38,7 @@ public final class Player {
         require(part==0 || (part==1 && bilingual() && speaking()));
         switch(phase){
             case NARRATE:require(scene.lines.contains(scene.find(lineId)));break;
+            case REACTION:require(scene.owner(scene.find(lineId))!=null);break;
             case REPLY:case DELAY:require(scene.choices.contains(scene.find(lineId)));break;
             case WAIT:case END:require(lineId.isEmpty() && scene.end==(phase==Phase.END));break;
         }
@@ -48,7 +49,12 @@ public final class Player {
         for(String id:history)require(book.scenes.containsKey(id));
     }
     private boolean bilingual(){return mode==Mode.EN_ZH || mode==Mode.ZH_EN;}
-    public boolean speaking(){return phase==Phase.NARRATE || phase==Phase.REPLY;}
+    public boolean speaking(){return phase==Phase.NARRATE || phase==Phase.REPLY || phase==Phase.REACTION;}
+    public Line selected(){
+        if(phase==Phase.REACTION)return scene.owner(scene.find(lineId));
+        if(phase==Phase.REPLY || phase==Phase.DELAY)return scene.find(lineId);
+        return null;
+    }
     public String language(){
         if(!speaking())return "";
         if(!overrideLanguage.isEmpty())return overrideLanguage;
@@ -70,12 +76,14 @@ public final class Player {
         Line line=scene.find(id);
         require(line!=null);
         boolean reply=line.target!=null;
-        require(!reply || (id.equals(lineId) && (phase==Phase.REPLY || phase==Phase.DELAY)));
+        Line owner=scene.owner(line);
+        if(reply)require(selected()==line);
+        if(owner!=null)require(owner==selected());
         boolean english=lang.equals("en-US");
         boolean firstEnglish=mode==Mode.EN || mode==Mode.EN_ZH;
         int nextPart=bilingual() && firstEnglish!=english?1:0;
         String once=!bilingual() && firstEnglish!=english?lang:"";
-        return new Player(book,scene,mode,reply?Phase.REPLY:Phase.NARRATE,id,nextPart,history,position,once);
+        return new Player(book,scene,mode,reply?Phase.REPLY:owner!=null?Phase.REACTION:Phase.NARRATE,id,nextPart,history,position,once);
     }
     public Player choose(String id){
         if(phase!=Phase.WAIT || !scene.choices.contains(scene.find(id)))return this;
@@ -85,7 +93,11 @@ public final class Player {
     public Player spoken(){
         if(!speaking())return this;
         if(bilingual() && part==0)return at(phase,lineId,1);
-        if(phase==Phase.REPLY)return at(Phase.DELAY,lineId,0);
+        if(phase==Phase.REPLY){
+            Line r=scene.reactions.get(lineId);
+            return r==null?at(Phase.DELAY,lineId,0):at(Phase.REACTION,r.id,0);
+        }
+        if(phase==Phase.REACTION)return at(Phase.DELAY,selected().id,0);
         int next=scene.lines.indexOf(scene.find(lineId))+1;
         if(next<scene.lines.size())return at(Phase.NARRATE,scene.lines.get(next).id,0);
         return at(scene.end?Phase.END:Phase.WAIT,"",0);
@@ -99,7 +111,7 @@ public final class Player {
         return enter(book,book.scenes.get(scene.find(lineId).target),mode,stack);
     }
     public Player back(){
-        if(phase==Phase.REPLY || phase==Phase.DELAY)return at(Phase.WAIT,"",0);
+        if(selected()!=null)return at(Phase.WAIT,"",0);
         if(history.isEmpty())return invalidate();
         List<String> stack=new ArrayList<>(history);
         Scene prev=book.scenes.get(stack.remove(stack.size()-1));
