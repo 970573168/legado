@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.*
 import android.graphics.Typeface
 import android.os.*
+import android.net.Uri
+import android.provider.DocumentsContract
 import android.speech.tts.*
 import android.view.*
 import android.widget.*
@@ -12,6 +14,7 @@ import io.legado.app.data.*
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.model.ReadAloud
+import io.legado.app.ui.main.MainActivity
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import study.NaturalCue
@@ -29,6 +32,12 @@ import kotlin.math.roundToInt
 class StudyActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    private val folderWorker = Executors.newSingleThreadExecutor()
+    private val folderCache by lazy { getSharedPreferences("studyFolder", MODE_PRIVATE) }
+    private var shelfList: LinearLayout? = null
+    private var folderLabel: TextView? = null
+    private var scanning = false
+    private var rescan = false
     private val dao get() = appDb.studyDao
     private lateinit var panel: LinearLayout
     private lateinit var scroll: ScrollView
@@ -88,6 +97,8 @@ class StudyActivity : Activity() {
         if (visibleScene != scene || scene == null) translationOverrides.clear()
         translationViews.clear()
         visibleScene = scene
+        shelfList = null
+        folderLabel = null
         lines.clear()
         marked = null
         playButton = null
@@ -137,7 +148,7 @@ class StudyActivity : Activity() {
         val b = Button(this).apply {
             text = s
             isAllCaps = false
-            if (parent !== panel) {
+            if (parent !== panel && parent !== shelfList) {
                 minWidth = 0
                 minimumWidth = 0
                 textSize = 14f
@@ -150,7 +161,7 @@ class StudyActivity : Activity() {
             }
             setOnClickListener { if (!busy) action() }
         }
-        if (parent === panel) parent.addView(b, -1, -2)
+        if (parent === panel || parent === shelfList) parent.addView(b, -1, -2)
         else parent.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         return b
     }
@@ -310,7 +321,11 @@ class StudyActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applyImmersion()
     }
-    override fun onResume() { super.onResume(); active = true }
+    override fun onResume() {
+        super.onResume()
+        active = true
+        scanFolder()
+    }
     override fun onPause() {
         active = false
         rememberPosition()
@@ -323,8 +338,78 @@ class StudyActivity : Activity() {
         stopAudio()
         initGeneration++
         tts?.shutdown()
+        folderWorker.shutdownNow()
         io.shutdown()
         super.onDestroy()
+    }
+    private fun pickFolder() {
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", "primary:Download/WeiXin"))
+        }
+        runCatching { startActivityForResult(picker, 83) }.onFailure { toast("无法打开目录选择器") }
+    }
+    private fun setFolder(uri: Uri?) {
+        val previous = prefs.getString("scriptTree", null)
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) {
+                toast("无法保留读取权限，请选择本机微信保存文件夹")
+                return
+            }
+        }
+        prefs.edit().putString("scriptTree", uri?.toString()).apply()
+        if (previous != null && previous != uri?.toString()) runCatching {
+            contentResolver.releasePersistableUriPermission(Uri.parse(previous), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        folderLabel?.text = if (uri == null) "未启用自动检查" else "已选择微信保存目录"
+        // The picker result is followed by onResume, which runs the scan.
+    }
+    private fun folderOptions() {
+        val tree = prefs.getString("scriptTree", null)
+        if (tree == null) { pickFolder(); return }
+        AlertDialog.Builder(this).setTitle("微信剧本目录").setMessage(
+            Uri.parse(tree).lastPathSegment.orEmpty() + "\n只读本目录下的 .md 和 .txt，自动导入新剧本。")
+            .setPositiveButton("立即检查") { _, _ -> folderCache.edit().clear().apply(); scanFolder() }
+            .setNeutralButton("更换目录") { _, _ -> pickFolder() }
+            .setNegativeButton("停止检查") { _, _ -> setFolder(null) }.show()
+    }
+    private fun displayBooks(books: List<StudySummary>) {
+        val list = shelfList ?: return
+        list.removeAllViews()
+        books.forEach { item -> button(item.title + "  ·  " + item.position, list) { open(item.bookKey) } }
+    }
+    private fun scanFolder() {
+        val tree = prefs.getString("scriptTree", null) ?: return
+        if (!active || isDestroyed || isFinishing) return
+        if (scanning) { rescan = true; return }
+        scanning = true
+        folderLabel?.text = "正在检查微信目录…"
+        folderWorker.execute {
+            val result = runCatching {
+                val message = ScriptFolder(contentResolver, folderCache).scan(Uri.parse(tree)) { src ->
+                    if (prefs.getString("scriptTree", null) != tree || dao.hasSource(src)) false
+                    else {
+                        create("folder-" + UUID.nameUUIDFromBytes(src.toByteArray()), src)
+                        true
+                    }
+                }
+                message to dao.shelf()
+            }
+            ui.post {
+                scanning = false
+                if (isDestroyed || isFinishing) return@post
+                if (prefs.getString("scriptTree", null) == tree) {
+                    result.fold({ (message, books) ->
+                        folderLabel?.text = "微信目录 · $message"
+                        displayBooks(books)
+                    }, { folderLabel?.text = "无法读取微信目录，请重新选择文件夹" })
+                }
+                if (rescan) { rescan = false; scanFolder() }
+            }
+        }
     }
     private fun shelf() {
         stopAudio()
@@ -332,6 +417,17 @@ class StudyActivity : Activity() {
         entry = null
         state = null
         page("英语剧场")
+        val actions = row()
+        button("微信剧本目录", actions) { folderOptions() }
+        button("原阅读书架", actions) {
+            startActivity(Intent(this, MainActivity::class.java))
+        }
+        folderLabel = text(if (prefs.contains("scriptTree")) "已启用微信目录检查" else "首次选择微信保存文件夹，以后自动检查新剧本", 14)
+        text("继续学习", 18)
+        shelfList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            panel.addView(this, -1, -2)
+        }
         button("导入双语剧本 · Markdown") {
             runCatching {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -392,9 +488,9 @@ class StudyActivity : Activity() {
                 }
             }
         }
-        text("继续学习", 18)
         task({ dao.shelf() }) { list ->
-            list.forEach { item -> button(item.title + "  ·  " + item.position) { open(item.bookKey) } }
+            displayBooks(list)
+            if (!scanning) scanFolder()
         }
     }
     private fun open(key: String) {
@@ -424,19 +520,11 @@ class StudyActivity : Activity() {
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
         val uri = data?.data ?: return
-        if (code != 82 || result != RESULT_OK) return
+        if (result != RESULT_OK) return
+        if (code == 83) { setFolder(uri); return }
+        if (code != 82) return
         task({
-            val source = checkNotNull(contentResolver.openInputStream(uri)).bufferedReader().use { reader ->
-                val buf = CharArray(8192)
-                val out = StringBuilder()
-                while (true) {
-                    val len = reader.read(buf)
-                    if (len < 0) break
-                    require(out.length + len <= 500000) { "剧本超过 50 万字符，请拆分" }
-                    out.append(buf, 0, len)
-                }
-                out.toString()
-            }
+            val source = ScriptFolder.read(contentResolver, uri)
             source to Script.parse(source)
         }) { (src, book) ->
             val alerts = (listOf(book.repairSummary) + book.warnings.take(3)).filter { it.isNotBlank() }.joinToString("\n")

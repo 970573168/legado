@@ -58,11 +58,17 @@ public class StudyLaunchTest {
     }
 
     @Test public void launchReadAndReturn() {
-        Intent start=new Intent(driver.getTargetContext(),StudyActivity.class);
-        start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Activity activity=driver.startActivitySync(start);
+        Intent start=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setPackage(driver.getTargetContext().getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Instrumentation.ActivityMonitor monitor=driver.addMonitor(StudyActivity.class.getName(),null,false);
+        driver.getTargetContext().startActivity(start);
+        Activity activity=driver.waitForMonitorWithTimeout(monitor,20000);
+        driver.removeMonitor(monitor);
+        assertNotNull("The launcher should open the theater",activity);
         try {
             driver.waitForIdleSync();
+            expect(activity,"微信剧本目录",false);
+            expect(activity,"原阅读书架",false);
             expect(activity,"互动体验",false);
             // Allow the shelf query to release the single-writer lock before pressing the demo.
             SystemClock.sleep(1500);

@@ -26,6 +26,9 @@ interface StudyDao {
     @Query("SELECT bookKey,title,position FROM study_entries ORDER BY updated DESC")
     fun shelf(): List<StudySummary>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM study_entries WHERE source=:source)")
+    fun hasSource(source: String): Boolean
+
     @Query("SELECT * FROM study_entries WHERE bookKey=:key")
     fun load(key: String): StudyEntry?
 
