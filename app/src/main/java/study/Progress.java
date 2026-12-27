@@ -87,6 +87,20 @@ public final class Progress {
     public Progress seek(String id,String lang,int offset){return with(player.seek(id,lang,offset));}
     public Progress choose(String choiceId){return with(player.choose(choiceId));}
     public Progress spoken(){return with(player.spoken());}
+    public Progress autoChoose(){
+        if(player.phase!=Phase.WAIT)return this;
+        Line answer=player.teasingChoice();
+        return answer==null?this:choose(answer.id);
+    }
+    public Progress nextScene(boolean preferTeasing){
+        Progress atExit=with(player.skipToExit(preferTeasing));
+        return atExit.player.phase==Phase.DELAY?atExit.elapsed():atExit;
+    }
+    public Progress previousScene(){
+        if(route.isEmpty())return this;
+        Progress before=(player.selected()==null?this:back()).back();
+        return before.with(before.player.restartScene());
+    }
     public Progress changeMode(Mode mode){return with(player.changeMode(mode));}
     public Progress invalidate(){return with(player.invalidate());}
     public Progress reveal(String lineId){

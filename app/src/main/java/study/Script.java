@@ -132,6 +132,10 @@ public final class Script {
             String key;
             if(m.matches()){key=m.group(1);s=m.group(2);}
             else {key="@"+n;book.warnings.add("第 "+n+" 行未指定稳定 ID，修改文件后可能需要从幕首继续");}
+            if(target!=null && style==null){
+                Matcher tag=STYLE.matcher(s);
+                if(tag.find()){style=tag.group(1);s=s.substring(tag.end());}
+            }
             check(scene.find(key)==null,n,"本幕行 ID 重复 "+key);
             String[] pair=splitPair(s,n);
             Line line=new Line(key,role,pair[0],pair[1],target,n);

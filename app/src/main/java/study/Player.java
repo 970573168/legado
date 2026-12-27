@@ -85,6 +85,25 @@ public final class Player {
         String once=!bilingual() && firstEnglish!=english?lang:"";
         return new Player(book,scene,mode,reply?Phase.REPLY:owner!=null?Phase.REACTION:Phase.NARRATE,id,nextPart,history,position,once);
     }
+    public Line teasingChoice(){
+        for(String label:Arrays.asList("挑逗","俏皮")){
+            for(Line option:scene.choices)
+                if(label.equals(scene.styles.get(option.id)))return option;
+        }
+        return null;
+    }
+    // Swipe uses an already committed answer first. Never guess an unlabeled branch.
+    Player skipToExit(boolean preferTeasing){
+        if(scene.end)return this;
+        Line answer=selected();
+        if(answer==null && preferTeasing)answer=teasingChoice();
+        if(answer==null && scene.choices.size()==1)answer=scene.choices.get(0);
+        if(answer==null)return phase==Phase.WAIT?this:at(Phase.WAIT,"",0);
+        return at(Phase.DELAY,answer.id,0);
+    }
+    Player restartScene(){
+        return enter(book,scene,mode,history);
+    }
     public Player choose(String id){
         if(phase!=Phase.WAIT || !scene.choices.contains(scene.find(id)))return this;
         return at(Phase.REPLY,id,0);

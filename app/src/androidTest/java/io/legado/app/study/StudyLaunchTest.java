@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -41,6 +42,21 @@ public class StudyLaunchTest {
         fail("Missing visible control: "+prefix);
     }
 
+    private void swipe(Activity activity, boolean left) {
+        driver.waitForIdleSync();
+        driver.runOnMainSync(() -> {
+            View root=activity.getWindow().getDecorView();
+            long now=SystemClock.uptimeMillis()-200;
+            for(int i=0;i<=4;i++){
+                float x=root.getWidth()*(left?0.82f-i*0.16f:0.18f+i*0.16f);
+                int action=i==0?MotionEvent.ACTION_DOWN:i==4?MotionEvent.ACTION_UP:MotionEvent.ACTION_MOVE;
+                MotionEvent event=MotionEvent.obtain(now,now+50*i,action,x,root.getHeight()*0.52f,0);
+                activity.dispatchTouchEvent(event);
+                event.recycle();
+            }
+        });
+    }
+
     @Test public void launchReadAndReturn() {
         Intent start=new Intent(driver.getTargetContext(),StudyActivity.class);
         start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -50,12 +66,20 @@ public class StudyLaunchTest {
             expect(activity,"互动体验",false);
             // Allow the shelf query to release the single-writer lock before pressing the demo.
             SystemClock.sleep(1500);
+            expect(activity,"自动选挑逗 · 开",false);
+            expect(activity,"自动播放 · 开",true);
             expect(activity,"互动体验",true);
             expect(activity,"Rain rattles",false);
+            expect(activity,"雨点敲着",false);
+            expect(activity,"收起译文",true);
             driver.runOnMainSync(() -> assertNull(find(activity.getWindow().getDecorView(),"雨点敲着")));
             expect(activity,"看译文",true);
             expect(activity,"雨点敲着",false);
-            expect(activity,"收起译文",true);
+            swipe(activity,true);
+            expect(activity,"The rain lets up",false);
+            expect(activity,"Maya  ·  Oh, absolutely",false);
+            swipe(activity,false);
+            expect(activity,"Rain rattles",false);
             expect(activity,"菜单",true);
             expect(activity,"剧场",true);
             expect(activity,"复制 AI 剧本提示词",false);

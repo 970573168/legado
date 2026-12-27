@@ -40,6 +40,29 @@ final class InteractionChecks {
                 ok(Progress.restore("test",src,end.save()).replay().size()==11);
             }
         }
+        Progress first=Progress.start("auto",src,Mode.EN);
+        ok(first.previousScene()==first && first.autoChoose()==first);
+        Progress waiting=finishLine(first);
+        Progress chosen=waiting.autoChoose();
+        ok(chosen.player.phase==Phase.REPLY && chosen.player.lineId.equals("b"));
+        ok(chosen.spoken().player.lineId.equals("rb"));
+        Progress second=first.nextScene(true);
+        ok(second.save().equals(finishLine(chosen).elapsed().save()));
+        ok(second.previousScene().player.scene.id.equals("s1"));
+        ok(second.previousScene().player.phase==Phase.NARRATE);
+        ok(second.previousScene().route.isEmpty());
+        ok(Progress.restore("auto",src,second.save()).previousExchange().get(1).id.equals("rb"));
+        ok(first.nextScene(false).player.phase==Phase.WAIT);
+        ok(waiting.choose("c").nextScene(true).previousExchange().get(0).id.equals("c"));
+        ok(finishLine(second).choose("a").spoken().previousScene().player.scene.id.equals("s1"));
+        Progress last=second.nextScene(true);
+        ok(last.player.scene.end && last.nextScene(true)==last);
+        ok(last.previousScene().player.scene.id.equals("s2"));
+        Progress untagged=Progress.start("other",src.replace("[挑逗]",""),Mode.EN);
+        ok(untagged.nextScene(true).player.phase==Phase.WAIT);
+        ok(finishLine(untagged).autoChoose().player.phase==Phase.WAIT);
+        Progress alt=Progress.start("other",src.replace("[挑逗] {b}","{b} 【挑逗】"),Mode.EN);
+        ok(finishLine(alt).autoChoose().player.lineId.equals("b"));
         String line="Stay, stay! Let's go.";
         NaturalCue cue=new NaturalCue(line,0);
         ok(cue.estimate(0).start==0);

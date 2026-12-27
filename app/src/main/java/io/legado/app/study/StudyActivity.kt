@@ -45,12 +45,19 @@ class StudyActivity : Activity() {
     private var onSpeechStart: (() -> Unit)? = null
     private var pace = 1.0
     private var immersive = true
-    private var showChinese = false
+    private var showChinese = true
     private val translationOverrides = mutableSetOf<String>()
     private val translationViews = mutableListOf<() -> Unit>()
     private var pronounce = true
     private var wordEvent: ((String, Boolean?, Boolean) -> Unit)? = null
-    private var lookupFinish: (() -> Unit)? = null
+    private var lookupVoice: String? = null
+    private var pendingPlay = false
+    private var initializing = false
+    private var autoTease = true
+    private var swipeView: ScrollView? = null
+    private var swipeX = 0f
+    private var swipeY = 0f
+    private var swipePlaying = false
     private var visibleScene: String? = null
     private var resumeOffset = 0
     private var playButton: Button? = null
@@ -172,11 +179,12 @@ class StudyActivity : Activity() {
         page("英语剧场")
         compact = prefs.getBoolean("compact", true)
         wordByWord = prefs.getBoolean("wordModeV5", false)
-        showChinese = prefs.getBoolean("showChinese", false)
+        showChinese = prefs.getBoolean("showChinese", true)
         immersive = prefs.getBoolean("immersive", true)
         pronounce = prefs.getBoolean("lookupAudio", true)
         blind = prefs.getBoolean("blind", false)
         auto = prefs.getBoolean("auto", true)
+        autoTease = prefs.getBoolean("autoTease", true)
         slow = prefs.getBoolean("slow", false)
         initSpeech()
         val key = savedInstanceState?.getString("studyKey")
@@ -191,6 +199,7 @@ class StudyActivity : Activity() {
         pace = 1.0
         lastRate = null
         ready = false
+        initializing = true
         val generation = ++initGeneration
         engineSetting = prefs.getString("engine", "reader") ?: "reader"
         val config = ReadAloud.ttsEngine
@@ -204,6 +213,7 @@ class StudyActivity : Activity() {
         if (httpFallback) toast("普通模式使用网络语音源，剧场改用系统离线语音。可点「声音」选择本机引擎。")
         val listener = TextToSpeech.OnInitListener { status -> ui.post {
             if (generation != initGeneration || isDestroyed) return@post
+            initializing = false
             ready = status == TextToSpeech.SUCCESS
             if (ready) originalVoice = tts?.voice
             if (ready) tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -223,6 +233,10 @@ class StudyActivity : Activity() {
                 override fun onError(id: String) = complete(id, false)
                 override fun onStop(id: String, interrupted: Boolean) = complete(id, false)
             })
+            if (pendingPlay && active && !busy) {
+                pendingPlay = false
+                if (ready) play() else failedVoice()
+            }
         } }
         val pkg = enginePackage
         tts = if (pkg.isNullOrBlank()) TextToSpeech(this, listener) else TextToSpeech(this, listener, pkg)
@@ -300,7 +314,8 @@ class StudyActivity : Activity() {
     override fun onPause() {
         active = false
         rememberPosition()
-        stopAudio()
+        // Opening PROCESS_TEXT pauses the theater. Let the isolated lookup finish.
+        if (lookupVoice == null) stopAudio()
         if (state != null && !busy) render()
         super.onPause()
     }
@@ -345,6 +360,18 @@ class StudyActivity : Activity() {
             prefs.edit().putBoolean("immersive", immersive).apply()
             immersion.text = if (immersive) "阅读时隐藏状态栏 · 开" else "阅读时隐藏状态栏 · 关"
         }
+        val autoplay = button(if (auto) "自动播放 · 开" else "自动播放 · 关") {}
+        autoplay.setOnClickListener {
+            auto = !auto
+            prefs.edit().putBoolean("auto", auto).apply()
+            autoplay.text = if (auto) "自动播放 · 开" else "自动播放 · 关"
+        }
+        val choice = button(if (autoTease) "自动选挑逗 · 开" else "自动选挑逗 · 关") {}
+        choice.setOnClickListener {
+            autoTease = !autoTease
+            prefs.edit().putBoolean("autoTease", autoTease).apply()
+            choice.text = if (autoTease) "自动选挑逗 · 开" else "自动选挑逗 · 关"
+        }
         val pronunciation = button(if (pronounce) "查词自动发音 · 开" else "查词自动发音 · 关") {}
         pronunciation.setOnClickListener {
             pronounce = !pronounce
@@ -360,7 +387,7 @@ class StudyActivity : Activity() {
                     text(term, 19).apply {
                         setPadding(0, px(14), 0, px(14))
                         setOnClickListener { stopAudio(); say(term, "en-US", single = true) {} }
-                        setOnLongClickListener { stopAudio(); dictionary.lookup(term); true }
+                        setOnLongClickListener { stopAudio(); openDictionary(term); true }
                     }
                 }
             }
@@ -390,7 +417,7 @@ class StudyActivity : Activity() {
                 saved.substringBefore(':') == e.checkpoint.substringAfterLast('\n')) {
                 saved.substringAfter(':').toIntOrNull()?.takeIf { n -> n in it.player.text().indices } ?: it.player.offset
             } else it.player.offset
-            render()
+            if (auto && active) play() else render()
         }
     }
     @Deprecated("Platform API for this standalone activity")
@@ -455,7 +482,8 @@ class StudyActivity : Activity() {
         onRange = null
         onSpeechStart = null
         wordEvent = null
-        lookupFinish = null
+        lookupVoice = null
+        pendingPlay = false
         marked?.clear()
         marked = null
         token++
@@ -465,13 +493,16 @@ class StudyActivity : Activity() {
     }
     private fun complete(id: String, ok: Boolean) {
         ui.post {
+            if (id == lookupVoice) {
+                lookupVoice = null
+                return@post
+            }
             if (!active) return@post
             if (id.contains(':')) {
                 wordEvent?.invoke(id, ok, false)
                 return@post
             }
             if (id != token.toString()) return@post
-            lookupFinish?.let { it(); return@post }
             val finish = onFinish ?: return@post
             onFinish = null
             onSpeechStart = null
@@ -621,8 +652,19 @@ class StudyActivity : Activity() {
         val p = state ?: return
         stopAudio()
         selecting = false
+        if (auto && autoTease && p.player.phase == Phase.WAIT) {
+            val chosen = p.autoChoose()
+            if (chosen !== p) {
+                commit(chosen, true)
+                return
+            }
+        }
         playing = p.player.speaking() || p.player.phase == Phase.DELAY
         render()
+        if (p.player.speaking() && initializing) {
+            pendingPlay = true
+            return
+        }
         if (p.player.speaking()) {
             val lang = p.player.language()
             say(p.player.text(), lang, lines[p.player.lineId to lang], resumeOffset, true) {
@@ -652,28 +694,79 @@ class StudyActivity : Activity() {
         pauseReading()
         // Legacy context columns are intentionally empty. No sentence or translation is stored.
         val word = StudyWord("", "", "", term, "", "", "", "", System.currentTimeMillis())
-        val request = token
-        task({ dao.remember(word) }) {
-            if (!active || token != request) return@task
-            val engine = tts
-            if (!pronounce || engine == null || !ready ||
-                !runCatching { configureSpeech(engine, "en-US") }.getOrDefault(false)) {
-                dictionary.lookup(term)
-                return@task
+        io.execute {
+            runCatching { dao.remember(word) }.onFailure {
+                ui.post { if (!isDestroyed) toast("查词记录保存失败") }
             }
-            val generation = ++token
-            fun openDictionary() {
-                if (generation != token || !active || isFinishing || isDestroyed) return
-                stopAudio()
-                dictionary.lookup(term)
-            }
-            lookupFinish = ::openDictionary
-            val result = runCatching {
-                engine.speak(term, TextToSpeech.QUEUE_FLUSH, null, generation.toString())
-            }.getOrDefault(TextToSpeech.ERROR)
-            if (result != TextToSpeech.SUCCESS) openDictionary()
-            else ui.postDelayed({ openDictionary() }, (2500L + 130L * term.length).coerceAtMost(12000L))
         }
+        openDictionary(term)
+    }
+    private fun openDictionary(term: String) {
+        val engine = tts
+        if (pronounce && ready && engine != null) {
+            val id = "lookup-" + (++token)
+            lookupVoice = id
+            val started = runCatching {
+                configureSpeech(engine, "en-US") &&
+                    engine.speak(term, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS
+            }.getOrDefault(false)
+            if (!started) lookupVoice = null
+        }
+        // Dispatch immediately, independent of TTS callbacks or database latency.
+        dictionary.lookup(term)
+    }
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                swipeView = null
+                if (state != null && !busy && !selecting && ::scroll.isInitialized) {
+                    val rect = android.graphics.Rect()
+                    if (scroll.getGlobalVisibleRect(rect) && rect.contains(event.x.toInt(), event.y.toInt())) {
+                        swipeView = scroll
+                        swipeX = event.x
+                        swipeY = event.y
+                        swipePlaying = playing
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> swipeView = null
+            MotionEvent.ACTION_MOVE -> if (swipeView != null) {
+                val dy = kotlin.math.abs(event.y - swipeY)
+                if (dy > px(22) && dy > kotlin.math.abs(event.x - swipeX)) swipeView = null
+            }
+            MotionEvent.ACTION_UP -> {
+                val start = swipeView
+                swipeView = null
+                val dx = event.x - swipeX
+                val distance = kotlin.math.abs(dx)
+                val elapsed = event.eventTime - event.downTime
+                if (start != null && start === scroll && !busy && !selecting &&
+                    elapsed in 0L..380L && distance >= px(88) &&
+                    distance >= 2.2f * kotlin.math.abs(event.y - swipeY) &&
+                    distance >= elapsed * dp * 0.42f) {
+                    // Cancel any provisional phrase selection before it can launch Youdao.
+                    val cancel = MotionEvent.obtain(event)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                    switchScene(dx < 0)
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+    private fun switchScene(forward: Boolean) {
+        val current = state ?: return
+        val next = if (forward) current.nextScene(autoTease) else current.previousScene()
+        if (next === current) {
+            toast(if (!forward) "已是第一幕" else if (current.player.scene.end) "已是最后一幕" else "请先选择答复")
+            if (swipePlaying && !playing) play()
+            return
+        }
+        val waiting = next.player.phase == Phase.WAIT
+        if (waiting) toast("请先选择答复")
+        commit(next, swipePlaying && !waiting)
     }
     private fun translation(line: Script.Line, key: String): TextView {
         val toggle = text("", 14).apply {
@@ -775,7 +868,16 @@ class StudyActivity : Activity() {
         button(if (slow) "0.75×" else "原速", nav) { slow = !slow; settings() }
         button(if (blind) "盲听" else "对照", nav) { blind = !blind; settings() }
         val options = row(header)
-        button(if (auto) "连播" else "手动", options) { auto = !auto; settings() }
+        button(if (auto) "连播" else "手动", options) {
+            auto = !auto
+            prefs.edit().putBoolean("auto", auto).apply()
+            if (auto) play() else settings()
+        }
+        button(if (autoTease) "选挑逗" else "自己选", options) {
+            autoTease = !autoTease
+            prefs.edit().putBoolean("autoTease", autoTease).apply()
+            if (auto && autoTease && cursor.phase == Phase.WAIT) play() else toolbar(p)
+        }
         button(if (wordByWord) "逐词读" else "自然读", options) { wordByWord = !wordByWord; settings() }
         if (cursor.speaking() || cursor.phase == Phase.DELAY)
             button(if (cursor.speaking()) "跳过" else "下一幕", options) {
@@ -790,7 +892,7 @@ class StudyActivity : Activity() {
         button("帮助", options) {
             pauseReading()
             AlertDialog.Builder(this).setTitle("查词和播放")
-                .setMessage("点「看译文」单独展开，菜单可统一显示或隐藏中文。轻点英文查有道，左右拖动查短语。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。默认自然读。无词级时间点时按语速估算高亮，可长按校正。查词自动发音可在剧场首页关闭。")
+                .setMessage("点「看译文」单独展开，菜单可统一显示或隐藏中文。轻点英文同时查有道和发音，慢拖查短语。快速左划下一幕，右划上一幕。连播开启时可自动选挑逗，没有对应标签则等待选择。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。默认自然读。无词级时间点时按语速估算高亮，可长按校正。查词自动发音可在剧场首页关闭。")
                 .setPositiveButton("知道了", null)
                 .setNeutralButton("重选有道入口") { _, _ ->
                     prefs.edit().remove("youdaoEntry").apply()
