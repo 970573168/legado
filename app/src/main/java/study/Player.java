@@ -104,6 +104,11 @@ public final class Player {
     Player restartScene(){
         return enter(book,scene,mode,history);
     }
+    /** Explicit user selection can interrupt narration or replace a pending answer. */
+    public Player pickNow(String id){
+        if(scene.end || !scene.choices.contains(scene.find(id)))return this;
+        return at(Phase.REPLY,id,0);
+    }
     public Player choose(String id){
         if(phase!=Phase.WAIT || !scene.choices.contains(scene.find(id)))return this;
         return at(Phase.REPLY,id,0);

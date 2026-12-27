@@ -42,6 +42,15 @@ final class InteractionChecks {
         }
         Progress first=Progress.start("auto",src,Mode.EN);
         ok(first.previousScene()==first && first.autoChoose()==first);
+        Progress early=first.pickNow("a");
+        ok(early.player.phase==Phase.REPLY && early.player.lineId.equals("a"));
+        ok(first.pickNow("n1")==first && first.pickNow("none")==first);
+        ok(early.pickNow("c").spoken().player.lineId.equals("rc"));
+        Progress swapped=early.spoken().pickNow("b");
+        ok(swapped.spoken().player.lineId.equals("rb"));
+        ok(swapped.route.isEmpty() && swapped.nextScene(true).route.size()==1);
+        ok(Progress.restore("auto",src,swapped.save()).player.selected().id.equals("b"));
+        ok(finishLine(swapped).pickNow("a").nextScene(true).previousExchange().get(1).id.equals("ra"));
         Progress waiting=finishLine(first);
         Progress chosen=waiting.autoChoose();
         ok(chosen.player.phase==Phase.REPLY && chosen.player.lineId.equals("b"));

@@ -54,6 +54,16 @@ public class StudyLaunchTest {
 
     private void swipe(Activity activity, boolean left) {
         driver.waitForIdleSync();
+        java.util.concurrent.atomic.AtomicBoolean moved=new java.util.concurrent.atomic.AtomicBoolean();
+        View rootView=activity.getWindow().getDecorView();
+        android.view.ViewTreeObserver.OnDrawListener observe=() -> {
+            View text=find(rootView,left?"The rain lets up":"Rain rattles");
+            while(text!=null){
+                if((left?1:-1)*text.getTranslationX()>0f) moved.set(true);
+                text=text.getParent() instanceof View ? (View)text.getParent() : null;
+            }
+        };
+        driver.runOnMainSync(() -> rootView.getViewTreeObserver().addOnDrawListener(observe));
         driver.runOnMainSync(() -> {
             View root=activity.getWindow().getDecorView();
             long now=SystemClock.uptimeMillis()-200;
@@ -65,6 +75,34 @@ public class StudyLaunchTest {
                 event.recycle();
             }
         });
+        expect(activity,left?"The rain lets up":"Rain rattles",false);
+        SystemClock.sleep(500);
+        driver.runOnMainSync(() -> rootView.getViewTreeObserver().removeOnDrawListener(observe));
+        if(android.animation.ValueAnimator.areAnimatorsEnabled())
+            assertTrue("Expected visible horizontal motion",moved.get());
+    }
+
+    private void tapPreviousWord(Activity activity) {
+        driver.waitForIdleSync();
+        driver.runOnMainSync(() -> {
+            TextView line=(TextView)find(activity.getWindow().getDecorView(),"Oh, absolutely");
+            assertNotNull(line);
+            int offset=line.getText().toString().indexOf("absolutely")+3;
+            float x=line.getLayout().getPrimaryHorizontal(offset)+line.getTotalPaddingLeft();
+            int row=line.getLayout().getLineForOffset(offset);
+            float y=line.getLayout().getLineBaseline(row)+line.getTotalPaddingTop();
+            long now=SystemClock.uptimeMillis();
+            for(int action:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}){
+                MotionEvent event=MotionEvent.obtain(now,now,action,x,y,0);
+                line.dispatchTouchEvent(event);
+                event.recycle();
+            }
+        });
+        driver.waitForIdleSync();
+        // On the clean emulator the dictionary fallback dialog opens.
+        SystemClock.sleep(500);
+        driver.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+        driver.waitForIdleSync();
     }
 
     @Test public void launchReadAndReturn() {
@@ -91,14 +129,28 @@ public class StudyLaunchTest {
             driver.runOnMainSync(() -> assertNull(find(activity.getWindow().getDecorView(),"雨点敲着")));
             expect(activity,"看译文",true);
             expect(activity,"雨点敲着",false);
+            expect(activity,"这样说 · 保守",false);
+            expect(activity,"这样说 · 走心",true);
+            expect(activity,"✓ 已选 · 走心",false);
+            expect(activity,"这样说 · 保守",false);
+            expect(activity,"这样说 · 挑逗",true);
+            expect(activity,"✓ 已选 · 挑逗",false);
+            expect(activity,"这样说 · 走心",false);
+            expect(activity,"Oh, absolutely",false);
             swipe(activity,true);
             expect(activity,"The rain lets up",false);
-            expect(activity,"Maya  ·  Oh, absolutely",false);
+            expect(activity,"Oh, absolutely",false);
+            SystemClock.sleep(450);
+            tapPreviousWord(activity);
             swipe(activity,false);
             expect(activity,"Rain rattles",false);
             expect(activity,"菜单",true);
             expect(activity,"剧场",true);
             expect(activity,"复制 AI 剧本提示词",false);
+            expect(activity,"最近查词",true);
+            expect(activity,"absolutely",false);
+            driver.runOnMainSync(() -> assertEquals("absolutely",
+                ((TextView)find(activity.getWindow().getDecorView(),"absolutely")).getText().toString()));
         } finally {
             driver.runOnMainSync(activity::finish);
         }

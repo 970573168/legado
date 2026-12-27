@@ -1,5 +1,8 @@
 package io.legado.app.study
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.*
@@ -92,6 +95,43 @@ class StudyActivity : Activity() {
     private fun px(n: Int) = (n * dp).roundToInt()
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
+    private val pageHost by lazy { FrameLayout(this) }
+    private var slide: ValueAnimator? = null
+    private var direction = 0
+
+    private fun replacePage(incoming: View) {
+        slide?.end()
+        val outgoing = pageHost.getChildAt(0)
+        val distance = direction * pageHost.width.toFloat()
+        direction = 0
+        if (pageHost.parent == null) setContentView(pageHost)
+        pageHost.removeAllViews()
+        pageHost.addView(incoming, -1, -1)
+        incoming.requestApplyInsets()
+        if (!active || outgoing == null || distance == 0f || !ValueAnimator.areAnimatorsEnabled()) return
+
+        // Overlay retains the old layout without leaving stale buttons in the touch hierarchy.
+        pageHost.overlay.add(outgoing)
+        incoming.translationX = distance
+        val animator = ValueAnimator.ofFloat(0f, 1f)
+        slide = animator
+        animator.duration = 300L
+        animator.interpolator = android.view.animation.DecelerateInterpolator(1.4f)
+        animator.addUpdateListener {
+            val fraction = it.animatedValue as Float
+            outgoing.translationX = -distance * fraction
+            incoming.translationX = distance * (1f - fraction)
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                pageHost.overlay.remove(outgoing)
+                incoming.translationX = 0f
+                slide = null
+            }
+        })
+        animator.start()
+    }
+
     private fun page(label: String, scene: String? = null) {
         val y = if (scene != null && visibleScene == scene && ::scroll.isInitialized) scroll.scrollY else 0
         if (visibleScene != scene || scene == null) translationOverrides.clear()
@@ -115,7 +155,7 @@ class StudyActivity : Activity() {
             elevation = px(4).toFloat()
             setBackgroundColor(android.graphics.Color.rgb(37, 46, 58))
         }
-        setContentView(FrameLayout(this).apply {
+        replacePage(FrameLayout(this).apply {
             addView(LinearLayout(this@StudyActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(header, -1, -2)
@@ -328,6 +368,7 @@ class StudyActivity : Activity() {
     }
     override fun onPause() {
         active = false
+        slide?.end()
         rememberPosition()
         // Opening PROCESS_TEXT pauses the theater. Let the isolated lookup finish.
         if (lookupVoice == null) stopAudio()
@@ -553,6 +594,7 @@ class StudyActivity : Activity() {
             }
             n
         }) {
+            direction = next.route.size.compareTo(state?.route?.size ?: next.route.size)
             entry = it
             state = next
             resumeOffset = next.player.offset
@@ -773,7 +815,7 @@ class StudyActivity : Activity() {
         val p = state ?: return
         if (busy) return
         pauseReading()
-        if (line.target != null && p.player.phase == Phase.WAIT) {
+        if (line.target != null && line !== p.player.selected()) {
             // An unselected reply is an audition. Only its separate button chooses it.
             say(if (lang == "en-US") line.en else line.zh, lang, lines[line.id to lang], offset) {}
         } else {
@@ -812,6 +854,7 @@ class StudyActivity : Activity() {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                slide?.end()
                 swipeView = null
                 if (state != null && !busy && !selecting && ::scroll.isInitialized) {
                     val rect = android.graphics.Rect()
@@ -889,6 +932,26 @@ class StudyActivity : Activity() {
         update()
         return body
     }
+    private fun previousLine(line: Script.Line) {
+        // Do not include speaker names in word offsets or reuse IDs from the current scene.
+        text(line.role, 14).apply {
+            setTypeface(null, Typeface.BOLD)
+            if (line.target != null) gravity = Gravity.END
+        }
+        val english = StudyLine(text(line.en, 17), line.en)
+        if (selecting) english.handles { lookup(it) }
+        else english.gestures({ pauseReading() }, { lookup(it) }) { offset ->
+            pauseReading()
+            say(line.en, "en-US", english, offset) {}
+        }
+        val chinese = StudyLine(translation(line, "previous/" + line.id), line.zh)
+        chinese.view.setOnLongClickListener {
+            pauseReading()
+            say(line.zh, "zh-CN", chinese) {}
+            true
+        }
+    }
+
     private fun showLine(p: Progress, l: Script.Line) {
         val current = p.player.lineId == l.id
         val speaker = if (l.target != null && l.role != "我") "我 · " + l.role else l.role
@@ -977,16 +1040,16 @@ class StudyActivity : Activity() {
             button(if (cursor.speaking()) "跳过" else "下一幕", options) {
                 commit(if (cursor.speaking()) p.spoken() else p.elapsed(), false)
             }
-        if (cursor.phase == Phase.NARRATE) button("看选项", options) {
-            var q = p
-            while (q.player.phase == Phase.NARRATE) q = q.spoken()
-            commit(q, false)
+        if (cursor.scene.choices.isNotEmpty()) button("选项", options) {
+            pauseReading()
+            val first = lines[cursor.scene.choices.first().id to "en-US"]?.view
+            if (first != null) scroll.smoothScrollTo(0, (first.top - px(92)).coerceAtLeast(0))
         }
         button("声音", nav) { speechSettings() }
         button("帮助", options) {
             pauseReading()
             AlertDialog.Builder(this).setTitle("查词和播放")
-                .setMessage("点「看译文」单独展开，菜单可统一显示或隐藏中文。轻点英文同时查有道和发音，慢拖查短语。快速左划下一幕，右划上一幕。连播开启时可自动选挑逗，没有对应标签则等待选择。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。默认自然读。无词级时间点时按语速估算高亮，可长按校正。查词自动发音可在剧场首页关闭。")
+                .setMessage("点「看译文」单独展开，菜单可统一显示或隐藏中文。选项始终可见，切幕前可以改选。上幕对话也可查词。轻点英文同时查有道和发音，慢拖查短语。快速左划下一幕，右划上一幕。连播开启时可自动选挑逗，没有对应标签则等待选择。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。默认自然读。无词级时间点时按语速估算高亮，可长按校正。查词自动发音可在剧场首页关闭。")
                 .setPositiveButton("知道了", null)
                 .setNeutralButton("重选有道入口") { _, _ ->
                     prefs.edit().remove("youdaoEntry").apply()
@@ -1007,37 +1070,32 @@ class StudyActivity : Activity() {
         toolbar(p)
         if (selecting) text("长按英文，拖动手柄后点「有道查词」", 14)
 
-        if (!blind) {
-            p.previousExchange().forEach { line ->
-                text(line.role + "  ·  " + line.en, 15).apply {
-                    alpha = 0.78f
-                    if (line.target != null) gravity = Gravity.END
-                    setOnClickListener { pauseReading(); say(line.en, "en-US") {} }
-                }
-                translation(line, "previous/" + line.id)
-            }
-        }
+        if (!blind) p.previousExchange().forEach { previousLine(it) }
         cursor.scene.lines.forEach { showLine(p, it) }
-        when (cursor.phase) {
-            Phase.WAIT -> {
-                val prompt = text("轮到" + (cursor.book.hero ?: "你") + "了 · 选择一句回应", 16)
-                if (!selecting) prompt.post { if (prompt.isAttachedToWindow) scroll.scrollTo(0, (prompt.top - px(112)).coerceAtLeast(0)) }
-                cursor.scene.choices.forEachIndexed { i, l ->
-                    showLine(p, l)
-                    button(cursor.scene.styles[l.id]?.let { "这样说 · $it" } ?: ("选择答复 " + (i + 1))) { commit(p.choose(l.id), auto) }
+        val chosen = cursor.selected()
+        if (cursor.scene.choices.isNotEmpty()) {
+            val prompt = text((cursor.book.hero ?: "我") + " · 选择一句回应", 16)
+            if (!selecting && cursor.phase == Phase.WAIT) prompt.post {
+                if (prompt.isAttachedToWindow) scroll.scrollTo(0, (prompt.top - px(112)).coerceAtLeast(0))
+            }
+            cursor.scene.choices.forEachIndexed { i, option ->
+                showLine(p, option)
+                val selected = option === chosen
+                val label = cursor.scene.styles[option.id] ?: "答复 " + (i + 1)
+                button((if (selected) "✓ 已选 · " else "这样说 · ") + label) {
+                    commit(p.pickNow(option.id), auto)
+                }
+                if (selected) {
+                    cursor.scene.reactions[option.id]?.let { showLine(p, it) }
+                    val anchor = lines[option.id to "en-US"]?.view
+                    if (anchor != null && !selecting && cursor.phase == Phase.REPLY && resumeOffset == 0)
+                        anchor.post {
+                            if (anchor.isAttachedToWindow) scroll.scrollTo(0, (anchor.top - px(100)).coerceAtLeast(0))
+                        }
                 }
             }
-            Phase.REPLY, Phase.REACTION, Phase.DELAY -> {
-                val chosen = cursor.selected()
-                showLine(p, chosen)
-                cursor.scene.reactions[chosen.id]?.let { showLine(p, it) }
-                val anchor = lines[chosen.id to "en-US"]?.view
-                if (anchor != null && !selecting && cursor.phase == Phase.REPLY && resumeOffset == 0)
-                    anchor.post { if (anchor.isAttachedToWindow) scroll.scrollTo(0, (anchor.top - px(100)).coerceAtLeast(0)) }
-            }
-            Phase.END -> text("本条路线已结束，可返回上一幕重新选择。")
-            else -> Unit
         }
+        if (cursor.phase == Phase.END) text("本条路线已结束，可返回上一幕重新选择。")
         if (!playing && cursor.speaking() && !selecting) {
             lines[cursor.lineId to cursor.language()]?.initial(resumeOffset)
         }
