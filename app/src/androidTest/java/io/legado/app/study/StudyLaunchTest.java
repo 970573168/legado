@@ -4,6 +4,11 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.os.SystemClock;
+import android.os.PowerManager;
+import android.os.ParcelFileDescriptor;
+import android.view.inspector.WindowInspector;
+import android.widget.SeekBar;
+import io.legado.app.data.AppDatabaseKt;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -105,7 +110,68 @@ public class StudyLaunchTest {
         driver.waitForIdleSync();
     }
 
-    @Test public void launchReadAndReturn() {
+    private SeekBar slider(View v) {
+        if (v instanceof SeekBar) return (SeekBar)v;
+        if (v instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++){
+                SeekBar bar=slider(group.getChildAt(i));
+                if(bar!=null)return bar;
+            }
+        }
+        return null;
+    }
+    private void shell(String command)throws Exception{
+        try(ParcelFileDescriptor.AutoCloseInputStream stream=new ParcelFileDescriptor.AutoCloseInputStream(
+                driver.getUiAutomation().executeShellCommand(command))){
+            while(stream.read()!=-1) { }
+        }
+    }
+    private void screenOffTest(Activity activity)throws Exception{
+        expect(activity,"返回英语剧场",true);
+        expect(activity,"朗读速度 · 1.00×",true);
+        driver.waitForIdleSync();
+        driver.runOnMainSync(() -> {
+            for(View root:WindowInspector.getGlobalWindowViews()){
+                SeekBar bar=slider(root);
+                if(bar==null)continue;
+                assertEquals(275,bar.getMax());
+                bar.setProgress(112);
+                assertNotNull(find(root,"1.37×"));
+                assertTrue(find(root,"应用").performClick());
+                return;
+            }
+            fail("Missing speed slider");
+        });
+        expect(activity,"朗读速度 · 1.37×",false);
+        expect(activity,"自动播放 · 关",true);
+        expect(activity,"互动体验",true);
+        expect(activity,"暂停",false);
+        PowerManager power=activity.getSystemService(PowerManager.class);
+        try{
+            shell("input keyevent KEYCODE_SLEEP");
+            SystemClock.sleep(1200);
+            assertFalse("Screen did not switch off",power.isInteractive());
+            long end=SystemClock.uptimeMillis()+25000;
+            String pos="";
+            do {
+                pos=AppDatabaseKt.getAppDb().getStudyDao().load("demo-train").getPosition();
+                if(pos.startsWith("s2"))break;
+                SystemClock.sleep(180);
+            }while(SystemClock.uptimeMillis()<end);
+            assertTrue("No automatic jump with screen off: "+pos,pos.startsWith("s2"));
+            assertFalse("Screen woke during playback",power.isInteractive());
+        }finally{
+            shell("input keyevent KEYCODE_WAKEUP");
+            shell("wm dismiss-keyguard");
+        }
+        expect(activity,"The rain lets up",false);
+        expect(activity,"暂停",true);
+    }
+
+    @Test public void launchReadAndReturn() throws Exception {
+        driver.getTargetContext().getSharedPreferences("study",0).edit()
+            .putString("engine",driver.getContext().getPackageName()).commit();
         Intent start=driver.getTargetContext().getPackageManager()
             .getLaunchIntentForPackage(driver.getTargetContext().getPackageName());
         assertNotNull("Missing app launch intent",start);
@@ -151,6 +217,7 @@ public class StudyLaunchTest {
             expect(activity,"absolutely",false);
             driver.runOnMainSync(() -> assertEquals("absolutely",
                 ((TextView)find(activity.getWindow().getDecorView(),"absolutely")).getText().toString()));
+            screenOffTest(activity);
         } finally {
             driver.runOnMainSync(activity::finish);
         }

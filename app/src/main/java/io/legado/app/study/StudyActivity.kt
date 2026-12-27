@@ -31,7 +31,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
-/** Foreground-only player. Room writes complete before a changed scene can be played. */
+/** Foreground UI with a media service for ongoing playback. Room writes complete before a changed scene can be played. */
 class StudyActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
@@ -87,7 +87,11 @@ class StudyActivity : Activity() {
     private var httpFallback = false
     private var lastRate: Float? = null
     private var blind = false
-    private var slow = false
+    private var speedPercent = 100
+    private val speed get() = speedPercent / 100f
+    private val canRead get() = active || StudyPlaybackService.owns(this)
+    private var savedAt = 0L
+    private var speedLabel: Button? = null
     private var auto = true
     private var playing = false
     private var onFinish: (() -> Unit)? = null
@@ -137,6 +141,7 @@ class StudyActivity : Activity() {
         if (visibleScene != scene || scene == null) translationOverrides.clear()
         translationViews.clear()
         visibleScene = scene
+        speedLabel = null
         shelfList = null
         folderLabel = null
         lines.clear()
@@ -236,7 +241,7 @@ class StudyActivity : Activity() {
         blind = prefs.getBoolean("blind", false)
         auto = prefs.getBoolean("auto", true)
         autoTease = prefs.getBoolean("autoTease", true)
-        slow = prefs.getBoolean("slow", false)
+        speedPercent = prefs.getInt("speedPercent", if (prefs.getBoolean("slow", false)) 75 else 100).coerceIn(25, 300)
         initSpeech()
         val key = savedInstanceState?.getString("studyKey")
         if (key == null) shelf() else open(key)
@@ -270,13 +275,13 @@ class StudyActivity : Activity() {
             if (ready) tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String) {
                     ui.post {
-                        if (active && id == token.toString()) onSpeechStart?.invoke()
-                        if (active) wordEvent?.invoke(id, null, true)
+                        if (canRead && id == token.toString()) onSpeechStart?.invoke()
+                        if (canRead) wordEvent?.invoke(id, null, true)
                     }
                 }
                 override fun onRangeStart(id: String, start: Int, end: Int, frame: Int) {
                     ui.post {
-                        if (active && token.toString() == id && onFinish != null) onRange?.invoke(start, end)
+                        if (canRead && token.toString() == id && onFinish != null) onRange?.invoke(start, end)
                     }
                 }
                 override fun onDone(id: String) = complete(id, true)
@@ -284,7 +289,7 @@ class StudyActivity : Activity() {
                 override fun onError(id: String) = complete(id, false)
                 override fun onStop(id: String, interrupted: Boolean) = complete(id, false)
             })
-            if (pendingPlay && active && !busy) {
+            if (pendingPlay && canRead && !busy) {
                 pendingPlay = false
                 if (ready) play() else failedVoice()
             }
@@ -331,13 +336,63 @@ class StudyActivity : Activity() {
             if (engine.voice != voice && engine.setVoice(voice) != TextToSpeech.SUCCESS) return false
         }
         val system = AppConfig.ttsFlowSys
-        if (system && !slow && lastRate == null) return true
         val base = if (system) runCatching {
             android.provider.Settings.Secure.getInt(contentResolver, "tts_default_rate", 100) / 100f
         }.getOrDefault(1f) else (AppConfig.ttsSpeechRate + 5) / 10f
-        val rate = base * (if (slow) 0.75f else 1f)
+        val rate = (base * speed).coerceAtLeast(0.01f)
         if (rate != lastRate && engine.setSpeechRate(rate) == TextToSpeech.SUCCESS) lastRate = rate
         return true
+    }
+    private fun formatSpeed(percent: Int = speedPercent) =
+        String.format(java.util.Locale.US, "%.2f×", percent / 100.0)
+
+    private fun speedDialog() {
+        val resume = playing
+        pauseReading()
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(18), px(8), px(18), 0)
+        }
+        val value = TextView(this).apply {
+            gravity = Gravity.CENTER
+            textSize = 26f
+            text = formatSpeed()
+            body.addView(this, -1, -2)
+        }
+        val slider = SeekBar(this).apply {
+            max = 275
+            progress = speedPercent - 25
+            contentDescription = "朗读速度"
+            minimumHeight = px(48)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar, n: Int, user: Boolean) {
+                    value.text = formatSpeed(n + 25)
+                }
+                override fun onStartTrackingTouch(bar: SeekBar) {}
+                override fun onStopTrackingTouch(bar: SeekBar) {}
+            })
+            body.addView(this, -1, -2)
+        }
+        val steps = row(body)
+        button("−0.01", steps) { slider.progress -= 1 }
+        button("原速", steps) { slider.progress = 75 }
+        button("+0.01", steps) { slider.progress += 1 }
+        val presets = row(body)
+        for (percent in intArrayOf(50,75,125,150,200)) {
+            button(formatSpeed(percent), presets) { slider.progress = percent - 25 }
+        }
+        AlertDialog.Builder(this).setTitle("朗读速度 · 0.25× 到 3.00×").setView(body)
+            .setPositiveButton("应用") { _, _ ->
+                speedPercent = slider.progress + 25
+                pace = 1.0
+                prefs.edit().putInt("speedPercent", speedPercent).apply()
+                speedLabel?.text = "朗读速度 · " + formatSpeed()
+            }.setNegativeButton("取消", null)
+            .setOnDismissListener {
+                if (state != null && active && !isFinishing && !isDestroyed) {
+                    if (resume) play() else render()
+                }
+            }.show()
     }
     override fun onSaveInstanceState(out: Bundle) {
         out.putString("studyKey", entry?.bookKey)
@@ -364,18 +419,30 @@ class StudyActivity : Activity() {
     override fun onResume() {
         super.onResume()
         active = true
+        if (state != null && !busy) {
+            direction = 0
+            render()
+            val cursor = state?.player
+            if (cursor != null && cursor.speaking()) {
+                val current = lines[cursor.lineId to cursor.language()]
+                current?.initial(resumeOffset)
+                current?.view?.let { view ->
+                    view.post { if (view.isAttachedToWindow && view.visibility == View.VISIBLE) revealWord(view, resumeOffset) }
+                }
+            }
+        }
         scanFolder()
     }
     override fun onPause() {
         active = false
         slide?.end()
         rememberPosition()
-        // Opening PROCESS_TEXT pauses the theater. Let the isolated lookup finish.
-        if (lookupVoice == null) stopAudio()
-        if (state != null && !busy) render()
+        // Screen off must not invalidate pending TTS, delayed jumps or a Room transition.
+        if (isFinishing || (lookupVoice == null && !StudyPlaybackService.owns(this))) stopAudio()
         super.onPause()
     }
     override fun onDestroy() {
+        rememberPosition()
         stopAudio()
         initGeneration++
         tts?.shutdown()
@@ -491,6 +558,7 @@ class StudyActivity : Activity() {
             task({ dao.load(key) ?: create(key, assets.open("study_workshop.md").bufferedReader().use { it.readText() }) }) { show(it) }
         }
         button("声音 · 朗读引擎") { speechSettings() }
+        speedLabel = button("朗读速度 · " + formatSpeed()) { speedDialog() }
         val immersion = button(if (immersive) "阅读时隐藏状态栏 · 开" else "阅读时隐藏状态栏 · 关") {}
         immersion.setOnClickListener {
             immersive = !immersive
@@ -585,7 +653,7 @@ class StudyActivity : Activity() {
     private fun commit(next: Progress, resume: Boolean) {
         if (busy) return
         val e = entry ?: return
-        stopAudio()
+        stopAudio(keepSession = resume)
         val generation = token
         task({
             val n = e.copy(checkpoint = next.save(), position = position(next), updated = System.currentTimeMillis())
@@ -599,7 +667,7 @@ class StudyActivity : Activity() {
             state = next
             resumeOffset = next.player.offset
             prefs.edit().remove("pause:" + e.bookKey).apply()
-            if (resume && generation == token && active) play() else render()
+            if (resume && generation == token && canRead) play() else render()
         }
     }
     private fun rememberPosition() {
@@ -614,7 +682,20 @@ class StudyActivity : Activity() {
         stopAudio()
         if (state?.player?.speaking() == true || state?.player?.phase == Phase.DELAY) playButton?.text = "播放"
     }
-    private fun stopAudio() {
+    internal fun mediaPause() {
+        rememberPosition()
+        stopAudio(keepSession = true)
+        render()
+    }
+    internal fun mediaResume() {
+        if (!busy && state != null && !isFinishing && !isDestroyed) play()
+    }
+    internal fun mediaStop() {
+        pauseReading()
+        render()
+    }
+    private fun stopAudio(keepSession: Boolean = false) {
+        if (!keepSession) StudyPlaybackService.end(this)
         onRange = null
         onSpeechStart = null
         wordEvent = null
@@ -633,7 +714,7 @@ class StudyActivity : Activity() {
                 lookupVoice = null
                 return@post
             }
-            if (!active) return@post
+            if (!canRead) return@post
             if (id.contains(':')) {
                 wordEvent?.invoke(id, ok, false)
                 return@post
@@ -701,7 +782,7 @@ class StudyActivity : Activity() {
     }
     private fun say(s: String, lang: String, target: StudyLine? = null, offset: Int = 0,
                     track: Boolean = false, single: Boolean = false, finish: () -> Unit) {
-        if (!active) return
+        if (!canRead) return
         val engine = tts
         if (!ready || engine == null) return failedVoice()
         if (!configureSpeech(engine, lang)) return failedVoice()
@@ -710,14 +791,20 @@ class StudyActivity : Activity() {
         fun mark(a: Int, b: Int) {
             if (track) {
                 resumeOffset = a
-                if (wordByWord && lang == "en-US") rememberPosition()
+                val now = SystemClock.elapsedRealtime()
+                if (now - savedAt >= 4000L) {
+                    savedAt = now
+                    rememberPosition()
+                }
             }
-            marked = target
-            target?.mark(a, b)
-            val v = target?.view ?: return
+            if (!active) return
+            val live = if (track) state?.player?.let { lines[it.lineId to lang] } else target
+            marked = live
+            live?.mark(a, b)
+            val v = live?.view ?: return
             if (v.visibility != View.VISIBLE) return
             if (v.layout != null) revealWord(v, a)
-            else v.post { if (v.isAttachedToWindow && marked === target) revealWord(v, a) }
+            else v.post { if (v.isAttachedToWindow && marked === live) revealWord(v, a) }
         }
         fun emit(phrase: String, done: () -> Unit) {
             val id = (++token).toString()
@@ -751,7 +838,7 @@ class StudyActivity : Activity() {
                 val scale = pace / rate
                 var began = 0L
                 fun tick() {
-                    if (!active || request != token || onFinish == null || cue.hasTiming()) return
+                    if (!canRead || request != token || onFinish == null || cue.hasTiming()) return
                     val elapsed = SystemClock.uptimeMillis() - began
                     cue.estimate((elapsed / scale).toLong())?.let { mark(it.start, it.end) }
                     ui.postDelayed({ tick() }, 45L)
@@ -786,7 +873,7 @@ class StudyActivity : Activity() {
     }
     private fun play() {
         val p = state ?: return
-        stopAudio()
+        stopAudio(keepSession = true)
         selecting = false
         if (auto && autoTease && p.player.phase == Phase.WAIT) {
             val chosen = p.autoChoose()
@@ -796,6 +883,10 @@ class StudyActivity : Activity() {
             }
         }
         playing = p.player.speaking() || p.player.phase == Phase.DELAY
+        if (!playing) StudyPlaybackService.end(this)
+        else if (!StudyPlaybackService.begin(this, entry?.title.orEmpty(), speed)) {
+            toast("无法启动后台播放，请保持剧场在前台")
+        }
         render()
         if (p.player.speaking() && initializing) {
             pendingPlay = true
@@ -803,12 +894,12 @@ class StudyActivity : Activity() {
         }
         if (p.player.speaking()) {
             val lang = p.player.language()
-            say(p.player.text(), lang, lines[p.player.lineId to lang], resumeOffset, true) {
+            say(p.player.text(), lang, if (active) lines[p.player.lineId to lang] else null, resumeOffset, true) {
                 commit(p.spoken(), auto)
             }
         } else if (p.player.phase == Phase.DELAY) {
             val current = token
-            ui.postDelayed({ if (active && current == token) commit(p.elapsed(), auto) }, 1000)
+            ui.postDelayed({ if (canRead && current == token) commit(p.elapsed(), auto) }, 1000)
         }
     }
     private fun seek(line: Script.Line, lang: String, offset: Int) {
@@ -1022,7 +1113,7 @@ class StudyActivity : Activity() {
                 commit(p.changeMode(Mode.values()[i]), false)
             }.show()
         }
-        button(if (slow) "0.75×" else "原速", nav) { slow = !slow; settings() }
+        button(formatSpeed(), nav) { speedDialog() }
         button(if (blind) "盲听" else "对照", nav) { blind = !blind; settings() }
         val options = row(header)
         button(if (auto) "连播" else "手动", options) {
@@ -1049,7 +1140,7 @@ class StudyActivity : Activity() {
         button("帮助", options) {
             pauseReading()
             AlertDialog.Builder(this).setTitle("查词和播放")
-                .setMessage("点「看译文」单独展开，菜单可统一显示或隐藏中文。选项始终可见，切幕前可以改选。上幕对话也可查词。轻点英文同时查有道和发音，慢拖查短语。快速左划下一幕，右划上一幕。连播开启时可自动选挑逗，没有对应标签则等待选择。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。默认自然读。无词级时间点时按语速估算高亮，可长按校正。查词自动发音可在剧场首页关闭。")
+                .setMessage("点「看译文」单独展开，菜单可统一显示或隐藏中文。选项始终可见，切幕前可以改选。上幕对话也可查词。轻点英文同时查有道和发音，慢拖查短语。快速左划下一幕，右划上一幕。连播开启时可自动选挑逗，没有对应标签则等待选择。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。默认自然读。无词级时间点时按语速估算高亮，可长按校正。点倍速数字调节速度。播放中可锁屏或切到后台，停止朗读请点暂停或退出剧本。")
                 .setPositiveButton("知道了", null)
                 .setNeutralButton("重选有道入口") { _, _ ->
                     prefs.edit().remove("youdaoEntry").apply()
@@ -1059,11 +1150,12 @@ class StudyActivity : Activity() {
     }
     private fun settings() {
         pauseReading()
-        prefs.edit().putBoolean("auto", auto).putBoolean("blind", blind).putBoolean("slow", slow)
+        prefs.edit().putBoolean("auto", auto).putBoolean("blind", blind)
             .putBoolean("wordModeV5", wordByWord).apply()
         render()
     }
     private fun render() {
+        if (!active || isFinishing || isDestroyed) return
         val p = state ?: return
         val cursor = p.player
         page(entry?.title.orEmpty(), cursor.scene.id)

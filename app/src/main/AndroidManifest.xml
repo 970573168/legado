@@ -127,6 +127,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".study.StudyPlaybackService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="mediaPlayback" />
         <activity android:name=".study.StudyActivity"
             android:exported="false"
             android:label="@string/english_study_title" />
