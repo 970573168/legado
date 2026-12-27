@@ -96,5 +96,10 @@ jobs:
           adb install -t "$(find app/build/outputs/apk/androidTest -name '*.apk' | head -1)"
           runner="$(adb shell pm list instrumentation | sed -n 's/^instrumentation:\(.*\) (target=com.legado.app.study52).*/\1/p' | tr -d '\r')"
           test -n "$runner"
+          adb logcat -c
           timeout 120 adb shell am instrument -w -e class io.legado.app.study.StudyLaunchTest "$runner" | tee /tmp/launch.txt
-          grep -F 'OK (1 test)' /tmp/launch.txt
+          if ! grep -F 'OK (1 test)' /tmp/launch.txt; then
+            adb shell dumpsys activity activities | grep -E 'ActivityRecord|Resumed' | head -25 || true
+            adb logcat -d -t 350 | grep -E 'study52|Exception|Error|WARN' | cut -c1-250 | tail -60 || true
+            exit 1
+          fi

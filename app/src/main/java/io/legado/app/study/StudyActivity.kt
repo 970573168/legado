@@ -488,10 +488,16 @@ class StudyActivity : Activity() {
                 }
             }
         }
-        task({ dao.shelf() }) { list ->
-            displayBooks(list)
-            if (!scanning) scanFolder()
+        // Loading the shelf must not consume the first click while Room opens.
+        val target = shelfList
+        io.execute {
+            val books = runCatching { dao.shelf() }
+            ui.post {
+                if (isDestroyed || isFinishing || target !== shelfList) return@post
+                books.fold(::displayBooks) { toast("未能加载剧本列表") }
+            }
         }
+        if (!scanning) scanFolder()
     }
     private fun open(key: String) {
         task({ checkNotNull(dao.load(key)) { "找不到剧本" } }) { show(it) }

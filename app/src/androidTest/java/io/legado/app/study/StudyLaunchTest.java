@@ -39,7 +39,17 @@ public class StudyLaunchTest {
             if(found[0])return;
             SystemClock.sleep(150);
         } while(SystemClock.uptimeMillis()<until);
-        fail("Missing visible control: "+prefix);
+        StringBuilder labels=new StringBuilder();
+        driver.runOnMainSync(() -> collect(activity.getWindow().getDecorView(),labels));
+        fail("Missing visible control: "+prefix+" in "+labels);
+    }
+
+    private void collect(View view,StringBuilder labels) {
+        if (view instanceof TextView) labels.append(((TextView)view).getText()).append(" | ");
+        if (view instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)view;
+            for (int i=0;i<group.getChildCount();i++) collect(group.getChildAt(i),labels);
+        }
     }
 
     private void swipe(Activity activity, boolean left) {
@@ -72,8 +82,6 @@ public class StudyLaunchTest {
             expect(activity,"微信剧本目录",false);
             expect(activity,"原阅读书架",false);
             expect(activity,"互动体验",false);
-            // Allow the shelf query to release the single-writer lock before pressing the demo.
-            SystemClock.sleep(1500);
             expect(activity,"自动选挑逗 · 开",false);
             expect(activity,"自动播放 · 开",true);
             expect(activity,"互动体验",true);
