@@ -58,8 +58,10 @@ public class StudyLaunchTest {
     }
 
     @Test public void launchReadAndReturn() {
-        Intent start=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            .setPackage(driver.getTargetContext().getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent start=driver.getTargetContext().getPackageManager()
+            .getLaunchIntentForPackage(driver.getTargetContext().getPackageName());
+        assertNotNull("Missing app launch intent",start);
+        start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Instrumentation.ActivityMonitor monitor=driver.addMonitor(StudyActivity.class.getName(),null,false);
         driver.getTargetContext().startActivity(start);
         Activity activity=driver.waitForMonitorWithTimeout(monitor,20000);
