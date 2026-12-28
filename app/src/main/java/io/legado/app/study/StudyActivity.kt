@@ -13,6 +13,7 @@ import android.provider.DocumentsContract
 import android.speech.tts.*
 import android.view.*
 import android.widget.*
+import androidx.core.view.doOnLayout
 import io.legado.app.data.*
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.SelectItem
@@ -72,6 +73,9 @@ class StudyActivity : Activity() {
     private var swipePlaying = false
     private var visibleScene: String? = null
     private var resumeOffset = 0
+    private var displayedCheckpoint: String? = null
+    private var pendingScroll: Int? = null
+    private val saveScroll = Runnable { saveReadingView() }
     private var playButton: Button? = null
     private var entry: StudyEntry? = null
     private var state: Progress? = null
@@ -137,6 +141,8 @@ class StudyActivity : Activity() {
     }
 
     private fun page(label: String, scene: String? = null) {
+        ui.removeCallbacks(saveScroll)
+        displayedCheckpoint = if (scene == null) null else entry?.checkpoint
         val y = if (scene != null && visibleScene == scene && ::scroll.isInitialized) scroll.scrollY else 0
         if (visibleScene != scene || scene == null) translationOverrides.clear()
         translationViews.clear()
@@ -166,10 +172,7 @@ class StudyActivity : Activity() {
                 addView(header, -1, -2)
                 addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
             }, -1, -1)
-            addView(dock, FrameLayout.LayoutParams(px(144), -2, Gravity.BOTTOM or Gravity.END).apply {
-                marginEnd = px(12)
-                bottomMargin = px(10)
-            })
+            addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
             if (Build.VERSION.SDK_INT >= 30) setOnApplyWindowInsetsListener { v, insets ->
                 val pad = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 v.setPadding(pad.left, pad.top, pad.right, pad.bottom)
@@ -179,7 +182,16 @@ class StudyActivity : Activity() {
         // The first page is created before PhoneWindow has installed its decor.
         // Focus handles the initial attach. Subsequent pages can reuse the attached window.
         if (hasWindowFocus()) applyImmersion()
-        if (scene == null) text(label, 22).setTypeface(null, Typeface.BOLD)
+        if (scene == null) {
+            pendingScroll = null
+            dock.visibility = View.GONE
+            text(label, 22).setTypeface(null, Typeface.BOLD)
+        } else scroll.setOnScrollChangeListener { view, _, _, _, _ ->
+            if (active && !playing && view === scroll) {
+                ui.removeCallbacks(saveScroll)
+                ui.postDelayed(saveScroll, 250L)
+            }
+        }
         if (y > 0) scroll.apply { post { scrollTo(0, y) } }
     }
     private fun text(s: String, size: Int = 16) = TextView(this).apply {
@@ -395,6 +407,7 @@ class StudyActivity : Activity() {
             }.show()
     }
     override fun onSaveInstanceState(out: Bundle) {
+        rememberPosition()
         out.putString("studyKey", entry?.bookKey)
         super.onSaveInstanceState(out)
     }
@@ -423,7 +436,7 @@ class StudyActivity : Activity() {
             direction = 0
             render()
             val cursor = state?.player
-            if (cursor != null && cursor.speaking()) {
+            if (playing && cursor != null && cursor.speaking()) {
                 val current = lines[cursor.lineId to cursor.language()]
                 current?.initial(resumeOffset)
                 current?.view?.let { view ->
@@ -443,6 +456,7 @@ class StudyActivity : Activity() {
     }
     override fun onDestroy() {
         rememberPosition()
+        ui.removeCallbacks(saveScroll)
         stopAudio()
         initGeneration++
         tts?.shutdown()
@@ -611,16 +625,22 @@ class StudyActivity : Activity() {
     private fun open(key: String) {
         task({ checkNotNull(dao.load(key)) { "找不到剧本" } }) { show(it) }
     }
-    private fun position(p: Progress) = p.player.scene.id + " · 已探索 " + p.visited.size + "/" +
-        p.player.book.scenes.size + if (p.player.phase == Phase.END) " · 结局" else ""
+    private fun position(p: Progress) = p.readingLabel()
     private fun create(key: String, source: String): StudyEntry {
         val p = Progress.start(key, source, Mode.EN)
         return StudyEntry(key, p.player.book.title ?: p.player.book.id ?: p.player.scene.id,
-            source, p.save(), position(p), System.currentTimeMillis()).also { dao.insert(it) }
+            source, p.save(), "未读 · 共 " + p.player.book.scenes.size + " 幕", System.currentTimeMillis()).also { dao.insert(it) }
     }
     private fun show(e: StudyEntry) {
-        task({ Progress.restore(e.bookKey, e.source, e.checkpoint) }) {
-            entry = e
+        task({
+            val restored = Progress.restore(e.bookKey, e.source, e.checkpoint)
+            val opened = e.copy(position = position(restored), updated = System.currentTimeMillis())
+            check(dao.markOpened(e.bookKey, e.checkpoint, opened.position, opened.updated) == 1) {
+                "存档已变化，请从英语剧场重新打开"
+            }
+            opened to restored
+        }) { (opened, it) ->
+            entry = opened
             state = it
             val key = "pause:" + e.bookKey
             val saved = prefs.getString(key, null)
@@ -628,6 +648,7 @@ class StudyActivity : Activity() {
                 saved.substringBefore(':') == e.checkpoint.substringAfterLast('\n')) {
                 saved.substringAfter(':').toIntOrNull()?.takeIf { n -> n in it.player.text().indices } ?: it.player.offset
             } else it.player.offset
+            pendingScroll = if (!auto) savedScroll(e) else null
             if (auto && active) play() else render()
         }
     }
@@ -666,11 +687,25 @@ class StudyActivity : Activity() {
             entry = it
             state = next
             resumeOffset = next.player.offset
-            prefs.edit().remove("pause:" + e.bookKey).apply()
+            pendingScroll = null
+            prefs.edit().remove("pause:" + e.bookKey).remove("screen:" + e.bookKey).apply()
             if (resume && generation == token && canRead) play() else render()
         }
     }
+    // Scope the visual offset to this exact saved route and reply, not just a scene ID.
+    private fun savedScroll(e: StudyEntry): Int? {
+        val saved = prefs.getString("screen:" + e.bookKey, null) ?: return null
+        if (saved.substringBefore(':') != e.checkpoint.substringAfterLast('\n')) return null
+        return saved.substringAfter(':').toIntOrNull()?.takeIf { it >= 0 }
+    }
+    private fun saveReadingView() {
+        val e = entry ?: return
+        if (playing || busy || displayedCheckpoint != e.checkpoint || !scroll.isLaidOut || pendingScroll != null) return
+        val value = e.checkpoint.substringAfterLast('\n') + ":" + scroll.scrollY
+        prefs.edit().putString("screen:" + e.bookKey, value).apply()
+    }
     private fun rememberPosition() {
+        saveReadingView()
         val e = entry ?: return
         if (state?.player?.speaking() == true) {
             val value = e.checkpoint.substringAfterLast('\n') + ":" + resumeOffset
@@ -868,7 +903,7 @@ class StudyActivity : Activity() {
         val row = layout.getLineForOffset(offset)
         val y = v.top + v.totalPaddingTop + layout.getLineTop(row)
         val end = v.top + v.totalPaddingTop + layout.getLineBottom(row)
-        if (y < scroll.scrollY || end > scroll.scrollY + scroll.height - px(if (compact) 74 else 10))
+        if (y < scroll.scrollY || end > scroll.scrollY + scroll.height - px(64))
             scroll.smoothScrollTo(0, (y - scroll.height / 3).coerceAtLeast(0))
     }
     private fun play() {
@@ -977,24 +1012,36 @@ class StudyActivity : Activity() {
                     cancel.action = MotionEvent.ACTION_CANCEL
                     super.dispatchTouchEvent(cancel)
                     cancel.recycle()
-                    switchScene(dx < 0)
+                    switchScene(dx < 0, swipePlaying)
                     return true
                 }
             }
         }
         return super.dispatchTouchEvent(event)
     }
-    private fun switchScene(forward: Boolean) {
+    private fun switchScene(forward: Boolean, resume: Boolean) {
         val current = state ?: return
         val next = if (forward) current.nextScene(autoTease) else current.previousScene()
-        if (next === current) {
-            toast(if (!forward) "已是第一幕" else if (current.player.scene.end) "已是最后一幕" else "请先选择答复")
-            if (swipePlaying && !playing) play()
+        if (forward && next.player.phase == Phase.WAIT && !current.player.scene.end) {
+            // Multiple routes with no preferred answer. Don't silently choose the first branch.
+            pauseReading()
+            val scene = current.player.scene
+            val choices = scene.choices.map { line ->
+                scene.styles[line.id]?.let { "$it · " }.orEmpty() +
+                    if (showChinese) line.zh else line.en
+            }
+            AlertDialog.Builder(this).setTitle("选择下一幕的答复")
+                .setItems(choices.toTypedArray()) { _, i ->
+                    commit(current.pickNow(scene.choices[i].id).nextScene(false), resume)
+                }.setNegativeButton("取消", null).show()
             return
         }
-        val waiting = next.player.phase == Phase.WAIT
-        if (waiting) toast("请先选择答复")
-        commit(next, swipePlaying && !waiting)
+        if (next === current) {
+            toast(if (!forward) "已是第一幕" else "已是最后一幕")
+            if (resume && !playing) play()
+            return
+        }
+        commit(next, resume)
     }
     private fun translation(line: Script.Line, key: String): TextView {
         val toggle = text("", 14).apply {
@@ -1013,7 +1060,7 @@ class StudyActivity : Activity() {
             update()
             if (body.visibility == View.VISIBLE) body.post {
                 if (body.isAttachedToWindow) {
-                    val bottom = body.bottom + px(if (compact) 84 else 12)
+                    val bottom = body.bottom + px(64)
                     if (bottom > scroll.scrollY + scroll.height)
                         scroll.smoothScrollTo(0, minOf(body.top, bottom - scroll.height))
                 }
@@ -1067,10 +1114,26 @@ class StudyActivity : Activity() {
     private fun toolbar(p: Progress) {
         header.removeAllViews()
         dock.removeAllViews()
-        dock.visibility = if (compact) View.VISIBLE else View.GONE
+        dock.visibility = View.VISIBLE
         header.visibility = if (compact) View.GONE else View.VISIBLE
-        panel.setPadding(px(18), px(8), px(18), px(if (compact) 84 else 36))
+        panel.setPadding(px(18), px(8), px(18), px(72))
         val cursor = p.player
+        fun navButton(title: String, forward: Boolean, enabled: Boolean) {
+            button(title, dock) { switchScene(forward, playing) }.apply {
+                isEnabled = enabled
+                alpha = if (enabled) 1f else 0.4f
+            }
+        }
+        navButton("上一幕", false, p.route.isNotEmpty())
+        dock.addView(TextView(this).apply {
+            text = p.sceneCounter()
+            contentDescription = "当前第 " + cursor.scene.ordinal + " 幕，共 " + cursor.book.scenes.size + " 幕"
+            setTextColor(android.graphics.Color.WHITE)
+            gravity = Gravity.CENTER
+            textSize = 14f
+            minimumHeight = px(48)
+        }, LinearLayout.LayoutParams(0, -2, 1.15f))
+        navButton("下一幕", true, !cursor.scene.end)
         val top = if (compact) dock else row(header)
         button(if (compact) "菜单" else "收起", top) {
             compact = !compact
@@ -1105,7 +1168,6 @@ class StudyActivity : Activity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         val nav = row(header)
-        button("上一幕", nav) { commit(p.back(), false) }
         val modes = arrayOf("英文", "中文", "英中", "中英")
         button(modes[cursor.mode.ordinal], nav) {
             pauseReading()
@@ -1127,10 +1189,7 @@ class StudyActivity : Activity() {
             if (auto && autoTease && cursor.phase == Phase.WAIT) play() else toolbar(p)
         }
         button(if (wordByWord) "逐词读" else "自然读", options) { wordByWord = !wordByWord; settings() }
-        if (cursor.speaking() || cursor.phase == Phase.DELAY)
-            button(if (cursor.speaking()) "跳过" else "下一幕", options) {
-                commit(if (cursor.speaking()) p.spoken() else p.elapsed(), false)
-            }
+        if (cursor.speaking()) button("跳过", options) { commit(p.spoken(), false) }
         if (cursor.scene.choices.isNotEmpty()) button("选项", options) {
             pauseReading()
             val first = lines[cursor.scene.choices.first().id to "en-US"]?.view
@@ -1158,6 +1217,7 @@ class StudyActivity : Activity() {
         if (!active || isFinishing || isDestroyed) return
         val p = state ?: return
         val cursor = p.player
+        val restoreY = pendingScroll
         page(entry?.title.orEmpty(), cursor.scene.id)
         toolbar(p)
         if (selecting) text("长按英文，拖动手柄后点「有道查词」", 14)
@@ -1167,7 +1227,7 @@ class StudyActivity : Activity() {
         val chosen = cursor.selected()
         if (cursor.scene.choices.isNotEmpty()) {
             val prompt = text((cursor.book.hero ?: "我") + " · 选择一句回应", 16)
-            if (!selecting && cursor.phase == Phase.WAIT) prompt.post {
+            if (restoreY == null && !selecting && cursor.phase == Phase.WAIT) prompt.post {
                 if (prompt.isAttachedToWindow) scroll.scrollTo(0, (prompt.top - px(112)).coerceAtLeast(0))
             }
             cursor.scene.choices.forEachIndexed { i, option ->
@@ -1180,7 +1240,7 @@ class StudyActivity : Activity() {
                 if (selected) {
                     cursor.scene.reactions[option.id]?.let { showLine(p, it) }
                     val anchor = lines[option.id to "en-US"]?.view
-                    if (anchor != null && !selecting && cursor.phase == Phase.REPLY && resumeOffset == 0)
+                    if (restoreY == null && anchor != null && !selecting && cursor.phase == Phase.REPLY && resumeOffset == 0)
                         anchor.post {
                             if (anchor.isAttachedToWindow) scroll.scrollTo(0, (anchor.top - px(100)).coerceAtLeast(0))
                         }
@@ -1188,6 +1248,12 @@ class StudyActivity : Activity() {
             }
         }
         if (cursor.phase == Phase.END) text("本条路线已结束，可返回上一幕重新选择。")
+        if (restoreY != null) scroll.doOnLayout { view ->
+            if (view === scroll) {
+                pendingScroll = null
+                scroll.scrollTo(0, restoreY)
+            }
+        }
         if (!playing && cursor.speaking() && !selecting) {
             lines[cursor.lineId to cursor.language()]?.initial(resumeOffset)
         }

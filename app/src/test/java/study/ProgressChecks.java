@@ -28,6 +28,18 @@ public final class ProgressChecks {
     }
     public static void main(String[] args){
         Progress first=start(KEY,SRC,Mode.EN_ZH);
+        ok(first.sceneCounter().equals("1/4"));
+        Progress direct=reload(first.pickNow("b").nextScene(false));
+        ok(direct.sceneCounter().equals("3/4") && direct.visited.size()==2);
+        ok(direct.readingLabel().equals("第 3/4 幕 · 已看 2 幕 · right"));
+        Progress previous=reload(direct.previousScene());
+        ok(previous.sceneCounter().equals("1/4") && previous.visited.size()==2);
+        ok(previous.previousScene()==previous);
+        Progress another=reload(previous.pickNow("a").nextScene(false));
+        ok(another.sceneCounter().equals("2/4") && another.visited.size()==3);
+        Progress finalScene=reload(another.nextScene(false));
+        ok(finalScene.sceneCounter().equals("4/4") && finalScene.nextScene(true)==finalScene);
+        ok(finalScene.previousScene().sceneCounter().equals("2/4"));
         Progress cn=reload(first.spoken());
         ok(cn.player.part==1 && cn.player.text().equals("你好！"));
         Progress wait=reload(cn.reveal("q").spoken());

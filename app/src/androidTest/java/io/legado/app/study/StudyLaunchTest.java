@@ -8,6 +8,7 @@ import android.os.PowerManager;
 import android.os.ParcelFileDescriptor;
 import android.view.inspector.WindowInspector;
 import android.widget.SeekBar;
+import android.widget.ScrollView;
 import io.legado.app.data.AppDatabaseKt;
 import android.view.MotionEvent;
 import android.view.View;
@@ -127,6 +128,48 @@ public class StudyLaunchTest {
             while(stream.read()!=-1) { }
         }
     }
+    private ScrollView readingView(Activity activity) {
+        View v=find(activity.getWindow().getDecorView(),"The rain lets up");
+        while(v!=null && !(v instanceof ScrollView))
+            v=v.getParent() instanceof View?(View)v.getParent():null;
+        assertNotNull(v);
+        return (ScrollView)v;
+    }
+    private void navigationTest(Activity activity) {
+        expect(activity,"1/3",false);
+        driver.runOnMainSync(() -> assertFalse(find(activity.getWindow().getDecorView(),"上一幕").isEnabled()));
+        expect(activity,"下一幕",true);
+        expect(activity,"2/3",false);
+        expect(activity,"The rain lets up",false);
+        expect(activity,"下一幕",true);
+        expect(activity,"3/3",false);
+        driver.runOnMainSync(() -> assertFalse(find(activity.getWindow().getDecorView(),"下一幕").isEnabled()));
+        expect(activity,"上一幕",true);
+        expect(activity,"2/3",false);
+        expect(activity,"菜单",true);
+        SystemClock.sleep(550);
+        assertTrue(AppDatabaseKt.getAppDb().getStudyDao().load("demo-train").getPosition()
+            .startsWith("第 2/3 幕 · 已看 3 幕"));
+        int[] offset={0};
+        driver.runOnMainSync(() -> {
+            ScrollView scroll=readingView(activity);
+            scroll.scrollTo(0,155);
+            offset[0]=scroll.getScrollY();
+            assertTrue("Expected scrollable demo",offset[0]>0);
+        });
+        // Leave immediately, without waiting for a delayed scroll save.
+        expect(activity,"剧场",true);
+        expect(activity,"末班车前的十分钟  ·  第 2/3 幕 · 已看 3 幕",true);
+        expect(activity,"The rain lets up",false);
+        driver.waitForIdleSync();
+        SystemClock.sleep(350);
+        driver.runOnMainSync(() -> assertEquals(offset[0],readingView(activity).getScrollY()));
+        expect(activity,"上一幕",true);
+        expect(activity,"1/3",false);
+        expect(activity,"Rain rattles",false);
+        assertTrue(AppDatabaseKt.getAppDb().getStudyDao().load("demo-train").getPosition()
+            .startsWith("第 1/3 幕 · 已看 3 幕"));
+    }
     private void screenOffTest(Activity activity)throws Exception{
         expect(activity,"返回英语剧场",true);
         expect(activity,"朗读速度 · 1.00×",true);
@@ -156,10 +199,10 @@ public class StudyLaunchTest {
             String pos="";
             do {
                 pos=AppDatabaseKt.getAppDb().getStudyDao().load("demo-train").getPosition();
-                if(pos.startsWith("s2"))break;
+                if(pos.startsWith("第 2/3 幕"))break;
                 SystemClock.sleep(180);
             }while(SystemClock.uptimeMillis()<end);
-            assertTrue("No automatic jump with screen off: "+pos,pos.startsWith("s2"));
+            assertTrue("No automatic jump with screen off: "+pos,pos.startsWith("第 2/3 幕"));
             assertFalse("Screen woke during playback",power.isInteractive());
         }finally{
             shell("input keyevent KEYCODE_WAKEUP");
@@ -210,7 +253,7 @@ public class StudyLaunchTest {
             tapPreviousWord(activity);
             swipe(activity,false);
             expect(activity,"Rain rattles",false);
-            expect(activity,"菜单",true);
+            navigationTest(activity);
             expect(activity,"剧场",true);
             expect(activity,"复制 AI 剧本提示词",false);
             expect(activity,"最近查词",true);

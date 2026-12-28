@@ -31,7 +31,8 @@ public final class Script {
             return null;
         }
         public boolean end;
-        Scene(String id){ this.id=id; }
+        public final int ordinal;
+        Scene(String id,int ordinal){this.id=id;this.ordinal=ordinal;}
         public Line find(String key) {
             for(Line l:lines) if(l.id.equals(key)) return l;
             for(Line l:choices) if(l.id.equals(key)) return l;
@@ -82,7 +83,7 @@ public final class Script {
                 if(scene!=null) validate(scene,n-1);
                 String id=m.group(1);
                 check(!book.scenes.containsKey(id),n,"幕 ID 重复 "+id);
-                scene=new Scene(id); book.scenes.put(id,scene); continue;
+                scene=new Scene(id,book.scenes.size()+1); book.scenes.put(id,scene); continue;
             }
             m=TAG.matcher(s);
             if(m.matches()){

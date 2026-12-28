@@ -93,6 +93,13 @@ public final class Progress {
         Line answer=player.teasingChoice();
         return answer==null?this:choose(answer.id);
     }
+    public String sceneCounter(){
+        return player.scene.ordinal+"/"+player.book.scenes.size();
+    }
+    public String readingLabel(){
+        return "第 "+sceneCounter()+" 幕 · 已看 "+visited.size()+" 幕"+
+            (player.phase==Phase.END?" · 结局":"")+" · "+player.scene.id;
+    }
     public Progress nextScene(boolean preferTeasing){
         Progress atExit=with(player.skipToExit(preferTeasing));
         return atExit.player.phase==Phase.DELAY?atExit.elapsed():atExit;
