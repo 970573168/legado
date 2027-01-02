@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: english-study-debug-${{ github.ref }}
   cancel-in-progress: true
@@ -17,58 +18,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Keep the earlier debug installations and its local progress intact
-        run: |
-          sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.study57'/" app/build.gradle
-          sed -i 's/com\.legado\.app\.debug/com.legado.app.study57/g' app/google-services.json
-          sed -i '/^        debug {/,/^        }/s/"@string\/app_name"/"@string\/english_study_title"/' app/build.gradle
-      - name: Compile the universal debug app and run the English study tests
-        run: |
-          # Resolve R8 directly from its upstream repository, not Maven Central.
-          sed -i '0,/mavenCentral()/s/mavenCentral()/mavenCentral { content { excludeModule("com.android.tools", "r8") } }/' settings.gradle
-          chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=3 -ParmOnly=false -PstudyDebugApi26=true :app:assembleAppDebug :app:testAppDebugUnitTest --tests study.EnglishStudyTest
-      - name: Collect APK and checksum
-        run: |
-          mkdir output
-          find app/build/outputs/apk -name '*.apk' -exec cp {} output/ \;
-          buildtools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          for file in output/*.apk; do
-            "$buildtools/apksigner" verify --verbose "$file"
-            "$buildtools/aapt" dump badging "$file" | grep -E '^(package:|sdkVersion:|native-code:)'
-          done
-          cd output
-          sha256sum *.apk | tee SHA256SUMS.txt
-      - uses: actions/upload-artifact@v7
+      - uses: actions/download-artifact@v5
         with:
           name: Legado-English-ARM-debug
-          if-no-files-found: error
-          path: output/
-      - name: Preserve Room schema and test results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: English-study-verification
-          if-no-files-found: warn
-          path: |
-            app/schemas/io.legado.app.data.AppDatabase/114.json
-            app/build/test-results/testAppDebugUnitTest/TEST-study.*.xml
-      - name: Build the Android launch test
-        run: |
-          ./gradlew --no-daemon --max-workers=3 -ParmOnly=false -PstudyDebugApi26=true :app:assembleAppDebugAndroidTest
-      - uses: actions/upload-artifact@v7
+          github-token: ${{ github.token }}
+          run-id: 53309296490
+          path: output
+      - uses: actions/download-artifact@v5
         with:
           name: Study-launch-test
-          if-no-files-found: error
-          path: app/build/outputs/apk/androidTest/**/*.apk
+          github-token: ${{ github.token }}
+          run-id: 53309296490
+          path: app/build/outputs/apk/androidTest
       - name: Launch the theater, open a script, toggle translation and return on Android 16
         timeout-minutes: 12
         run: |
@@ -97,12 +58,15 @@ jobs:
           runner="$(adb shell pm list instrumentation | sed -n 's/^instrumentation:\(.*\) (target=com.legado.app.study57).*/\1/p' | tr -d '\r')"
           test -n "$runner"
           adb logcat -c
-          adb logcat -b main -b crash -s StudyTestEngine:I StudySteps:I AndroidRuntime:E TestRunner:E > /tmp/study-engine.log &
+          adb logcat -b all -v threadtime > /tmp/study-device.log &
           log_pid=$!
           timeout 165 adb shell am instrument -w -e class io.legado.app.study.StudyLaunchTest "$runner" | tee /tmp/launch.txt
           kill "$log_pid" || true
+          grep -E 'StudyTestEngine|StudySteps|AndroidRuntime|TestRunner|FATAL EXCEPTION' /tmp/study-device.log > /tmp/study-engine.log || true
           tail -140 /tmp/study-engine.log
           if ! grep -F 'OK (1 test)' /tmp/launch.txt; then
+            adb shell 'cat /sdcard/Android/data/com.legado.app.study57/cache/crash/*.log' | head -150 || true
+            adb shell dumpsys dropbox --print data_app_crash | tail -100 || true
             adb shell dumpsys activity activities | grep -E 'ActivityRecord|Resumed' | head -25 || true
             adb logcat -d -t 350 | grep -E 'study57|Exception|Error|WARN' | cut -c1-250 | tail -60 || true
             exit 1
