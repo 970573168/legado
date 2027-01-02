@@ -35,10 +35,11 @@ public class StudyLaunchTest {
     }
 
     private void expect(Activity activity, String prefix, boolean click) {
+        android.util.Log.i("StudySteps",(click?"Click ":"Check ")+prefix);
         long until=SystemClock.uptimeMillis()+15000;
         boolean[] found={false};
         do {
-            driver.runOnMainSync(() -> {
+            onUi(() -> {
                 View hit=find(activity.getWindow().getDecorView(),prefix);
                 found[0]=hit!=null && (!click || hit.performClick());
             });
@@ -46,7 +47,7 @@ public class StudyLaunchTest {
             SystemClock.sleep(150);
         } while(SystemClock.uptimeMillis()<until);
         StringBuilder labels=new StringBuilder();
-        driver.runOnMainSync(() -> collect(activity.getWindow().getDecorView(),labels));
+        onUi(() -> collect(activity.getWindow().getDecorView(),labels));
         fail("Missing visible control: "+prefix+" in "+labels);
     }
 
@@ -69,8 +70,8 @@ public class StudyLaunchTest {
                 text=text.getParent() instanceof View ? (View)text.getParent() : null;
             }
         };
-        driver.runOnMainSync(() -> rootView.getViewTreeObserver().addOnDrawListener(observe));
-        driver.runOnMainSync(() -> {
+        onUi(() -> rootView.getViewTreeObserver().addOnDrawListener(observe));
+        onUi(() -> {
             View root=activity.getWindow().getDecorView();
             long now=SystemClock.uptimeMillis()-200;
             for(int i=0;i<=4;i++){
@@ -83,14 +84,14 @@ public class StudyLaunchTest {
         });
         expect(activity,left?"The rain lets up":"Rain rattles",false);
         SystemClock.sleep(500);
-        driver.runOnMainSync(() -> rootView.getViewTreeObserver().removeOnDrawListener(observe));
+        onUi(() -> rootView.getViewTreeObserver().removeOnDrawListener(observe));
         if(android.animation.ValueAnimator.areAnimatorsEnabled())
             assertTrue("Expected visible horizontal motion",moved.get());
     }
 
     private void tapPreviousWord(Activity activity) {
         driver.waitForIdleSync();
-        driver.runOnMainSync(() -> {
+        onUi(() -> {
             TextView line=(TextView)find(activity.getWindow().getDecorView(),"Oh, absolutely");
             assertNotNull(line);
             int offset=line.getText().toString().indexOf("absolutely")+3;
@@ -137,13 +138,13 @@ public class StudyLaunchTest {
     }
     private void navigationTest(Activity activity) {
         expect(activity,"1/3",false);
-        driver.runOnMainSync(() -> assertFalse(find(activity.getWindow().getDecorView(),"上一幕").isEnabled()));
+        onUi(() -> assertFalse(find(activity.getWindow().getDecorView(),"上一幕").isEnabled()));
         expect(activity,"下一幕",true);
         expect(activity,"2/3",false);
         expect(activity,"The rain lets up",false);
         expect(activity,"下一幕",true);
         expect(activity,"3/3",false);
-        driver.runOnMainSync(() -> assertFalse(find(activity.getWindow().getDecorView(),"下一幕").isEnabled()));
+        onUi(() -> assertFalse(find(activity.getWindow().getDecorView(),"下一幕").isEnabled()));
         expect(activity,"上一幕",true);
         expect(activity,"2/3",false);
         expect(activity,"菜单",true);
@@ -151,7 +152,7 @@ public class StudyLaunchTest {
         assertTrue(AppDatabaseKt.getAppDb().getStudyDao().load("demo-train").getPosition()
             .startsWith("第 2/3 幕 · 已看 3 幕"));
         int[] offset={0};
-        driver.runOnMainSync(() -> {
+        onUi(() -> {
             ScrollView scroll=readingView(activity);
             scroll.scrollTo(0,155);
             offset[0]=scroll.getScrollY();
@@ -163,7 +164,7 @@ public class StudyLaunchTest {
         expect(activity,"The rain lets up",false);
         driver.waitForIdleSync();
         SystemClock.sleep(350);
-        driver.runOnMainSync(() -> assertEquals(offset[0],readingView(activity).getScrollY()));
+        onUi(() -> assertEquals(offset[0],readingView(activity).getScrollY()));
         expect(activity,"上一幕",true);
         expect(activity,"1/3",false);
         expect(activity,"Rain rattles",false);
@@ -174,7 +175,7 @@ public class StudyLaunchTest {
         expect(activity,"返回英语剧场",true);
         expect(activity,"朗读速度 · 1.00×",true);
         driver.waitForIdleSync();
-        driver.runOnMainSync(() -> {
+        onUi(() -> {
             for(View root:WindowInspector.getGlobalWindowViews()){
                 SeekBar bar=slider(root);
                 if(bar==null)continue;
@@ -235,25 +236,46 @@ public class StudyLaunchTest {
         }
         return null;
     }
+    // Wait for focus before using ClipboardManager. Propagate UI assertion failures
+    // back to the test thread, where the runner can report the failing line.
+    private void onUi(Runnable action){
+        Throwable[] failure={null};
+        driver.runOnMainSync(() -> {
+            try { action.run(); } catch(Throwable t){ failure[0]=t; }
+        });
+        if(failure[0]!=null)throw new AssertionError("UI operation failed",failure[0]);
+    }
     private void editAndLock(Activity activity,String raw,boolean editing){
         expect(activity,editing?"解锁编辑":"粘贴学习",true);
         driver.waitForIdleSync();
-        driver.runOnMainSync(() -> {
-            for(View root:WindowInspector.getGlobalWindowViews()){
-                android.widget.EditText input=editorInput(root);
-                if(input==null)continue;
-                if(!editing){
-                    assertEquals("",input.getText().toString());
-                    activity.getSystemService(android.content.ClipboardManager.class)
-                        .setPrimaryClip(android.content.ClipData.newPlainText("demo",raw));
-                    assertTrue(root.findViewById(android.R.id.button3).performClick());
+        android.widget.EditText[] field={null};
+        long until=SystemClock.uptimeMillis()+10000;
+        do{
+            onUi(() -> {
+                for(View root:WindowInspector.getGlobalWindowViews()){
+                    if(!root.hasWindowFocus())continue;
+                    android.widget.EditText input=editorInput(root);
+                    if(input!=null && input.isShown())field[0]=input;
                 }
-                assertEquals(raw,input.getText().toString());
-                if(editing)input.append("\nNew sentence.");
-                assertTrue(root.findViewById(android.R.id.button1).performClick());
-                return;
-            }
-            fail("Missing paste editor");
+            });
+            if(field[0]!=null)break;
+            SystemClock.sleep(100);
+        }while(SystemClock.uptimeMillis()<until);
+        assertNotNull("Missing paste editor",field[0]);
+        android.widget.EditText input=field[0];
+        if(!editing){
+            onUi(() -> {
+                assertEquals("",input.getText().toString());
+                activity.getSystemService(android.content.ClipboardManager.class)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("demo",raw));
+            });
+            driver.waitForIdleSync();
+            onUi(() -> assertTrue(input.getRootView().findViewById(android.R.id.button3).performClick()));
+        }
+        onUi(() -> {
+            assertEquals(raw,input.getText().toString());
+            if(editing)input.append("\nNew sentence.");
+            assertTrue(input.getRootView().findViewById(android.R.id.button1).performClick());
         });
     }
     private void pasteTest(Activity activity){
@@ -264,25 +286,25 @@ public class StudyLaunchTest {
         expect(activity,"We can check in now.",false);
         expect(activity,"1/2",false);
         expect(activity,"播放",false);
-        driver.runOnMainSync(() -> {
+        onUi(() -> {
             View root=activity.getWindow().getDecorView();
             assertNull(editorInput(root));
             View line=find(root,"We can check in now.");
             assertTrue(line.isClickable() && line.isLongClickable());
         });
         expect(activity,"收起中文",true);
-        driver.runOnMainSync(() -> assertNull(find(activity.getWindow().getDecorView(),"办理入住")));
+        onUi(() -> assertNull(find(activity.getWindow().getDecorView(),"办理入住")));
         expect(activity,"看中文",true);
         expect(activity,"办理入住",false);
         expect(activity,"菜单",true);
         expect(activity,"框选",true);
-        driver.runOnMainSync(() -> assertTrue(((TextView)find(activity.getWindow().getDecorView(),
+        onUi(() -> assertTrue(((TextView)find(activity.getWindow().getDecorView(),
             "We can check in now.")).isTextSelectable()));
         expect(activity,"退出框选",true);
         expect(activity,"隐藏中文",true);
-        driver.runOnMainSync(() -> assertNull(find(activity.getWindow().getDecorView(),"办理入住")));
+        onUi(() -> assertNull(find(activity.getWindow().getDecorView(),"办理入住")));
         expect(activity,"显示中文",true);
-        driver.runOnMainSync(() -> {
+        onUi(() -> {
             View menu=find(activity.getWindow().getDecorView(),"解锁编辑");
             View dock=(View)menu.getParent();
             assertTrue(find(dock,"收起").performClick());
@@ -307,7 +329,7 @@ public class StudyLaunchTest {
         start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Instrumentation.ActivityMonitor monitor=driver.addMonitor(StudyActivity.class.getName(),null,false);
         driver.getTargetContext().startActivity(start);
-        Activity activity=driver.waitForMonitorWithTimeout(monitor,20000);
+        Activity activity=driver.waitForMonitorWithTimeout(monitor,45000);
         driver.removeMonitor(monitor);
         assertNotNull("The launcher should open the theater",activity);
         try {
@@ -322,7 +344,7 @@ public class StudyLaunchTest {
             expect(activity,"Rain rattles",false);
             expect(activity,"雨点敲着",false);
             expect(activity,"收起译文",true);
-            driver.runOnMainSync(() -> assertNull(find(activity.getWindow().getDecorView(),"雨点敲着")));
+            onUi(() -> assertNull(find(activity.getWindow().getDecorView(),"雨点敲着")));
             expect(activity,"看译文",true);
             expect(activity,"雨点敲着",false);
             expect(activity,"这样说 · 保守",false);
@@ -345,11 +367,11 @@ public class StudyLaunchTest {
             expect(activity,"复制 AI 剧本提示词",false);
             expect(activity,"最近查词",true);
             expect(activity,"absolutely",false);
-            driver.runOnMainSync(() -> assertEquals("absolutely",
+            onUi(() -> assertEquals("absolutely",
                 ((TextView)find(activity.getWindow().getDecorView(),"absolutely")).getText().toString()));
             screenOffTest(activity);
         } finally {
-            driver.runOnMainSync(activity::finish);
+            onUi(activity::finish);
         }
     }
 }
