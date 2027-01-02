@@ -51,7 +51,8 @@ public final class Progress {
         Edition(String bookKey,String source){
             check(bookKey!=null && !bookKey.trim().isEmpty() && source!=null);
             key=digest(bookKey);revision=digest(source);
-            book=Script.parse(source);id=book.id==null?"":book.id;
+            book=bookKey.startsWith(PastedText.KEY_PREFIX)?PastedText.parse(source):Script.parse(source);
+            id=book.id==null?"":book.id;
             for(Scene scene:book.scenes.values()){
                 StringBuilder value=new StringBuilder();
                 for(List<Line> lines:Arrays.asList(scene.lines,scene.choices,new ArrayList<>(scene.reactions.values()))){
@@ -94,10 +95,13 @@ public final class Progress {
         Line answer=player.teasingChoice();
         return answer==null?this:choose(answer.id);
     }
+    public Progress paragraph(int index){return with(player.paragraph(index));}
     public String sceneCounter(){
         return player.scene.ordinal+"/"+player.book.scenes.size();
     }
     public String readingLabel(){
+        if(player.book.paste!=null)return "文本 · "+(player.paragraphIndex()+1)+"/"+player.scene.lines.size()+
+            (player.phase==Phase.END?" · 已读完":"");
         return "第 "+sceneCounter()+" 幕 · 已看 "+visited.size()+" 幕"+
             (player.phase==Phase.END?" · 结局":"")+" · "+player.scene.id;
     }

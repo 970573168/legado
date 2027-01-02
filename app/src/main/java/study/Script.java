@@ -44,7 +44,8 @@ public final class Script {
     public final Map<String,Scene> scenes = new LinkedHashMap<>();
     public final List<String> warnings = new ArrayList<>();
     public Scene first(){return scenes.values().iterator().next();}
-    private Script(){}
+    public PastedText paste;
+    Script(){}
     private static void check(boolean ok,int n,String why) {
         if(!ok) throw new IllegalArgumentException("第 "+n+" 行，"+why);
     }

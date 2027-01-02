@@ -42,6 +42,7 @@ public final class Player {
             case OPTION:case REPLY:case DELAY:require(scene.choices.contains(scene.find(lineId)));break;
             case WAIT:case END:require(lineId.isEmpty() && scene.end==(phase==Phase.END));break;
         }
+        if(book.paste!=null && speaking())require(!text().isEmpty());
         require(overrideLanguage.isEmpty() || (speaking() && !bilingual() &&
             (overrideLanguage.equals("en-US") || overrideLanguage.equals("zh-CN"))));
         require(offset==0 || (speaking() && offset>0 && offset<text().length()
@@ -67,7 +68,37 @@ public final class Player {
     }
     public static Player start(Script b,Mode m){return enter(b,b.first(),m,Collections.<String>emptyList());}
     private static Player enter(Script b,Scene s,Mode m,List<String> stack){
+        if(b.paste!=null){
+            if(!b.paste.hasEnglish)m=Mode.ZH;
+            if(!b.paste.hasChinese)m=Mode.EN;
+            return paragraphFrom(b,m,0);
+        }
         return new Player(b,s,m,Phase.NARRATE,s.lines.get(0).id,0,stack);
+    }
+    // Pasted paragraphs may have just one language. Skip missing parts without
+    // synthesizing placeholders or advancing the visible cursor through blank text.
+    private static Player paragraphFrom(Script b,Mode m,int index){
+        Scene s=b.first();
+        boolean firstEnglish=m==Mode.EN || m==Mode.EN_ZH;
+        boolean both=m==Mode.EN_ZH || m==Mode.ZH_EN;
+        for(int i=index;i<s.lines.size();i++){
+            Line line=s.lines.get(i);
+            int part=(firstEnglish?line.en:line.zh).isEmpty()?1:0;
+            if(part==0 || both)
+                return new Player(b,s,m,Phase.NARRATE,line.id,part,Collections.<String>emptyList());
+        }
+        return new Player(b,s,m,Phase.END,"",0,Collections.<String>emptyList());
+    }
+    public int paragraphIndex(){
+        require(book.paste!=null);
+        return phase==Phase.END?scene.lines.size()-1:scene.find(lineId).number-1;
+    }
+    Player paragraph(int index){
+        require(book.paste!=null && index>=0 && index<scene.lines.size());
+        Line line=scene.lines.get(index);
+        if(line.en.isEmpty())return seek(line.id,"zh-CN",0);
+        if(line.zh.isEmpty())return seek(line.id,"en-US",0);
+        return paragraphFrom(book,mode,index);
     }
     private Player at(Phase p,String key,int i){return new Player(book,scene,mode,p,key,i,history);}
     /** A seek may replay any narration, but cannot commit an unselected answer. */
@@ -132,6 +163,11 @@ public final class Player {
     /** Use onDone only. Never invoke on cancellation, lookup, pause, or error. */
     public Player spoken(){
         if(!speaking())return this;
+        if(book.paste!=null){
+            Line line=scene.find(lineId);
+            if(bilingual() && part==0 && !line.en.isEmpty() && !line.zh.isEmpty())return at(phase,lineId,1);
+            return paragraphFrom(book,mode,line.number);
+        }
         if(bilingual() && part==0)return at(phase,lineId,1);
         if(phase==Phase.OPTION){
             int next=scene.choices.indexOf(scene.find(lineId))+1;
@@ -160,7 +196,13 @@ public final class Player {
     }
     /** Replace current instance synchronously BEFORE stopping audio or cancelling a delay. */
     public Player invalidate(){return new Player(book,scene,mode,phase,lineId,part,history,offset,overrideLanguage);}
-    public Player changeMode(Mode m){return new Player(book,scene,m,phase,lineId,0,history);}
+    public Player changeMode(Mode m){
+        if(book.paste!=null){
+            Player next=paragraphFrom(book,m,phase==Phase.END?0:paragraphIndex());
+            return next.phase==Phase.END?enter(book,scene,m,history):next;
+        }
+        return new Player(book,scene,m,phase,lineId,0,history);
+    }
     /** Store under a stable book key, alongside the source revision. Only IDs, no user text. */
     public String save(){
         StringBuilder out=new StringBuilder("1|").append(scene.id).append('|').append(phase)

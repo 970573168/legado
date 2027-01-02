@@ -26,6 +26,7 @@ import study.ReadingText
 import study.WordTrack
 import study.Player.Mode
 import study.Player.Phase
+import study.PastedText
 import study.Progress
 import study.Script
 import java.util.UUID
@@ -77,6 +78,11 @@ class StudyActivity : Activity() {
     private var pendingScroll: Int? = null
     private val saveScroll = Runnable { saveReadingView() }
     private var playButton: Button? = null
+    private var editor: PasteEditor? = null
+    private var restoredDraft: PasteEditor.Draft? = null
+    private var pasteBook: Script? = null
+    private var pasteSelecting = false
+    private var pasteFocus = false
     private var entry: StudyEntry? = null
     private var state: Progress? = null
     private var busy = false
@@ -256,7 +262,12 @@ class StudyActivity : Activity() {
         speedPercent = prefs.getInt("speedPercent", if (prefs.getBoolean("slow", false)) 75 else 100).coerceIn(25, 300)
         initSpeech()
         val key = savedInstanceState?.getString("studyKey")
-        if (key == null) shelf() else open(key)
+        restoredDraft = lastNonConfigurationInstance as? PasteEditor.Draft
+        if (key == null) {
+            shelf()
+            restoredDraft?.let { editPaste(draft = it) }
+            restoredDraft = null
+        } else open(key)
     }
 
     private fun initSpeech() {
@@ -406,6 +417,8 @@ class StudyActivity : Activity() {
                 }
             }.show()
     }
+    @Suppress("DEPRECATION")
+    override fun onRetainNonConfigurationInstance(): Any? = editor?.snapshot()
     override fun onSaveInstanceState(out: Bundle) {
         rememberPosition()
         out.putString("studyKey", entry?.bookKey)
@@ -455,6 +468,8 @@ class StudyActivity : Activity() {
         super.onPause()
     }
     override fun onDestroy() {
+        editor?.close()
+        editor = null
         rememberPosition()
         ui.removeCallbacks(saveScroll)
         stopAudio()
@@ -538,7 +553,9 @@ class StudyActivity : Activity() {
         selecting = false
         entry = null
         state = null
+        pasteBook = null
         page("英语剧场")
+        button("粘贴学习") { editPaste() }
         val actions = row()
         button("微信剧本目录", actions) { folderOptions() }
         button("原阅读书架", actions) {
@@ -631,7 +648,7 @@ class StudyActivity : Activity() {
         return StudyEntry(key, p.player.book.title ?: p.player.book.id ?: p.player.scene.id,
             source, p.save(), "未读 · 共 " + p.player.book.scenes.size + " 幕", System.currentTimeMillis()).also { dao.insert(it) }
     }
-    private fun show(e: StudyEntry) {
+    private fun show(e: StudyEntry, readNow: Boolean = auto) {
         task({
             val restored = Progress.restore(e.bookKey, e.source, e.checkpoint)
             val opened = e.copy(position = position(restored), updated = System.currentTimeMillis())
@@ -648,8 +665,11 @@ class StudyActivity : Activity() {
                 saved.substringBefore(':') == e.checkpoint.substringAfterLast('\n')) {
                 saved.substringAfter(':').toIntOrNull()?.takeIf { n -> n in it.player.text().indices } ?: it.player.offset
             } else it.player.offset
-            pendingScroll = if (!auto) savedScroll(e) else null
-            if (auto && active) play() else render()
+            pendingScroll = if (!readNow) savedScroll(e) else null
+            val draft = restoredDraft
+            restoredDraft = null
+            if (draft != null && it.player.book.paste != null) editPaste(opened, draft)
+            else if (readNow && active) play() else render()
         }
     }
     @Deprecated("Platform API for this standalone activity")
@@ -929,7 +949,9 @@ class StudyActivity : Activity() {
         }
         if (p.player.speaking()) {
             val lang = p.player.language()
-            say(p.player.text(), lang, if (active) lines[p.player.lineId to lang] else null, resumeOffset, true) {
+            val offset = if (p.player.book.paste != null && lang == "en-US" && resumeOffset == 0)
+                PastedText.speechStart(p.player.scene.find(p.player.lineId)) else resumeOffset
+            say(p.player.text(), lang, if (active) lines[p.player.lineId to lang] else null, offset, true) {
                 commit(if (auto) p.autoSpoken(autoTease) else p.spoken(), auto)
             }
         } else if (p.player.phase == Phase.DELAY) {
@@ -1021,6 +1043,12 @@ class StudyActivity : Activity() {
     }
     private fun switchScene(forward: Boolean, resume: Boolean) {
         val current = state ?: return
+        if (current.player.book.paste != null) {
+            val size = PastedText.PAGE_SIZE
+            val page = current.player.paragraphIndex() / size
+            jumpParagraph((page + if (forward) 1 else -1) * size, resume)
+            return
+        }
         val next = if (forward) current.nextScene(autoTease) else current.previousScene()
         if (forward && next.player.phase == Phase.WAIT && !current.player.scene.end) {
             // Multiple routes with no preferred answer. Don't silently choose the first branch.
@@ -1043,7 +1071,7 @@ class StudyActivity : Activity() {
         }
         commit(next, resume)
     }
-    private fun translation(line: Script.Line, key: String): TextView {
+    private fun translation(line: Script.Line, key: String, note: Boolean = false): TextView {
         val toggle = text("", 14).apply {
             gravity = Gravity.CENTER_VERTICAL or if (line.target == null) Gravity.START else Gravity.END
             minHeight = px(44)
@@ -1053,7 +1081,8 @@ class StudyActivity : Activity() {
         fun update() {
             val visible = showChinese != translationOverrides.contains(key)
             body.visibility = if (visible) View.VISIBLE else View.GONE
-            toggle.text = if (visible) "收起译文  ▴" else "看译文  ▾"
+            val label = if (note) "中文" else "译文"
+            toggle.text = if (visible) "收起$label  ▴" else "看$label  ▾"
         }
         toggle.setOnClickListener {
             if (!translationOverrides.add(key)) translationOverrides.remove(key)
@@ -1111,6 +1140,171 @@ class StudyActivity : Activity() {
         lines[l.id to "zh-CN"] = chinese
         chinese.view.setOnLongClickListener { seek(l, "zh-CN", 0); true }
     }
+    private fun editPaste(old: StudyEntry? = null, draft: PasteEditor.Draft? = null) {
+        if (busy || editor != null) return
+        pauseReading()
+        selecting = false
+        if (old != null) render()
+        val initial = draft ?: old?.let { PasteEditor.Draft(it.title, it.source) } ?: PasteEditor.Draft()
+        val mode = state?.player?.mode ?: Mode.EN
+        val popup = PasteEditor(this, initial) { value ->
+            task({
+                runCatching {
+                    val key = old?.bookKey ?: PastedText.KEY_PREFIX + UUID.randomUUID()
+                    val p = if (old != null && old.source == value.source)
+                        Progress.restore(key, old.source, old.checkpoint)
+                    else Progress.start(key, value.source, mode)
+                    val title = value.title.ifBlank { p.player.book.title }
+                    val updated = StudyEntry(key, title, value.source, p.save(), position(p), System.currentTimeMillis())
+                    if (old == null) dao.insert(updated)
+                    else check(dao.editText(key, old.checkpoint, old.title, updated.source, title,
+                        updated.checkpoint, updated.position, updated.updated) == 1) {
+                        "原文或进度已变动，请重新打开"
+                    }
+                    updated
+                }
+            }) { result ->
+                result.fold({ saved ->
+                    editor?.close()
+                    editor = null
+                    if (old?.source != saved.source) {
+                        visibleScene = null
+                        prefs.edit().remove("pause:" + saved.bookKey).remove("screen:" + saved.bookKey).apply()
+                    }
+                    show(saved, value.readNow)
+                }, { error ->
+                    editor?.saving(false)
+                    toast(error.message ?: "保存失败，请重试")
+                })
+            }
+        }
+        editor = popup
+        popup.show { if (editor === popup) editor = null }
+    }
+
+    private fun pasteLine(line: Script.Line, onlyChinese: Boolean) {
+        if (line.en.isNotEmpty()) {
+            val heading = line.role == "heading"
+            val view = text(line.en, if (heading) 21 else 19).apply {
+                setLineSpacing(px(3).toFloat(), 1.08f)
+                if (heading) {
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, px(if (line.number == 1) 8 else 22), 0, px(4))
+                }
+            }
+            val english = StudyLine(view, line.en)
+            lines[line.id to "en-US"] = english
+            if (selecting) english.handles { lookup(it) }
+            else english.gestures({ pauseReading() }, { lookup(it) }, { seek(line, "en-US", it) })
+        }
+        if (line.zh.isEmpty()) return
+        val note = if (onlyChinese) text(line.zh, 18) else translation(line, line.id, true)
+        val chinese = StudyLine(note, line.zh)
+        lines[line.id to "zh-CN"] = chinese
+        if (selecting) chinese.handles { lookup(it) }
+        else chinese.gestures({ pauseReading() }, { lookup(it) }) { offset ->
+            val word = ReadingText.hit(study.English.words(line.zh), offset)
+            if (word != null) {
+                pauseReading()
+                say(word.text(line.zh), "en-US", single = true) {}
+            } else seek(line, "zh-CN", 0)
+        }
+    }
+
+    private fun jumpParagraph(index: Int, resume: Boolean) {
+        val p = state ?: return
+        if (index !in p.player.scene.lines.indices || busy) return
+        pasteFocus = true
+        commit(p.paragraph(index), resume)
+    }
+
+    private fun pasteContents(p: Progress) {
+        pauseReading()
+        val paragraphs = p.player.scene.lines
+        val labels = paragraphs.map { line ->
+            val raw = line.en.ifEmpty { line.zh }.replace('\n', ' ')
+            "${line.number}   " + if (raw.length <= 48) raw else raw.take(48) + "…"
+        }
+        AlertDialog.Builder(this).setTitle("跳到段落")
+            .setSingleChoiceItems(labels.toTypedArray(), p.player.paragraphIndex()) { dialog, index ->
+                dialog.dismiss()
+                jumpParagraph(index, false)
+            }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun pasteToolbar(p: Progress) {
+        val cursor = p.player
+        val info = cursor.book.paste
+        val total = cursor.scene.lines.size
+        button("剧场", dock) { rememberPosition(); shelf() }
+        button("解锁编辑", dock) { entry?.let { editPaste(it) } }
+        button("${cursor.paragraphIndex() + 1}/$total", dock) { pasteContents(p) }.apply {
+            contentDescription = "跳到段落"
+        }
+        button(if (compact) "菜单" else "收起", dock) {
+            compact = !compact
+            prefs.edit().putBoolean("compact", compact).apply()
+            toolbar(p)
+        }
+        playButton = if (cursor.speaking()) {
+            button(if (playing) "暂停" else "播放", dock) {
+                if (playing) { pauseReading(); render() } else play()
+            }
+        } else button("重听", dock) { jumpParagraph(0, true) }
+        if (compact) return
+        val title = TextView(this).apply {
+            text = entry?.title.orEmpty()
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTypeface(null, Typeface.BOLD)
+            textSize = 16f
+        }
+        header.addView(title)
+        val tools = row(header)
+        button(if (selecting) "退出框选" else "框选", tools) {
+            pauseReading()
+            selecting = !selecting
+            render()
+        }
+        if (info.hasEnglish && info.hasChinese) {
+            button(if (showChinese) "隐藏中文" else "显示中文", tools) {
+                showChinese = !showChinese
+                prefs.edit().putBoolean("showChinese", showChinese).apply()
+                translationOverrides.clear()
+                translationViews.forEach { it() }
+                toolbar(p)
+            }
+            languageButton(p, tools)
+        }
+        button(formatSpeed(), tools) { speedDialog() }
+        button("声音", tools) { speechSettings() }
+        val audio = row(header)
+        button(if (auto) "连播" else "手动", audio) {
+            auto = !auto
+            prefs.edit().putBoolean("auto", auto).apply()
+            if (auto) play() else settings()
+        }
+        button(if (wordByWord) "逐词读" else "自然读", audio) { wordByWord = !wordByWord; settings() }
+        button("从头听", audio) { jumpParagraph(0, true) }
+        button("帮助", audio) {
+            pauseReading()
+            AlertDialog.Builder(this).setTitle("粘贴学习")
+                .setMessage("轻点英文查词，慢拖或框选查短语。长按英文从该词开始朗读，点底栏段落数字可跳转。\n\n英文模式只读英文段落。中文取自粘贴的原文，可单独展开或统一隐藏。长文按页显示，左右划翻页。\n\n解锁编辑可以修改原文。修改正文后重新锁定会从头开始，取消可保留原文和进度。")
+                .setPositiveButton("知道了", null).show()
+        }
+    }
+
+    private fun languageButton(p: Progress, parent: LinearLayout) {
+        val modes = arrayOf("英文", "中文", "英中", "中英")
+        button(modes[p.player.mode.ordinal], parent) {
+            pauseReading()
+            AlertDialog.Builder(this).setTitle("朗读顺序").setItems(modes) { _, i ->
+                commit(p.changeMode(Mode.values()[i]), false)
+            }.show()
+        }
+    }
+
     private fun toolbar(p: Progress) {
         header.removeAllViews()
         dock.removeAllViews()
@@ -1118,6 +1312,10 @@ class StudyActivity : Activity() {
         header.visibility = if (compact) View.GONE else View.VISIBLE
         panel.setPadding(px(18), px(8), px(18), px(72))
         val cursor = p.player
+        if (cursor.book.paste != null) {
+            pasteToolbar(p)
+            return
+        }
         fun navButton(title: String, forward: Boolean, enabled: Boolean) {
             button(title, dock) { switchScene(forward, playing) }.apply {
                 isEnabled = enabled
@@ -1168,13 +1366,7 @@ class StudyActivity : Activity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         val nav = row(header)
-        val modes = arrayOf("英文", "中文", "英中", "中英")
-        button(modes[cursor.mode.ordinal], nav) {
-            pauseReading()
-            AlertDialog.Builder(this).setTitle("朗读顺序").setItems(modes) { _, i ->
-                commit(p.changeMode(Mode.values()[i]), false)
-            }.show()
-        }
+        languageButton(p, nav)
         button(formatSpeed(), nav) { speedDialog() }
         button(if (blind) "盲听" else "对照", nav) { blind = !blind; settings() }
         val options = row(header)
@@ -1213,11 +1405,61 @@ class StudyActivity : Activity() {
             .putBoolean("wordModeV5", wordByWord).apply()
         render()
     }
+    private fun renderPaste(p: Progress) {
+        val cursor = p.player
+        val index = cursor.paragraphIndex()
+        val size = PastedText.PAGE_SIZE
+        val start = index / size * size
+        val end = minOf(start + size, cursor.scene.lines.size)
+        val pageId = entry?.bookKey + "/$start"
+        val restoreY = pendingScroll
+        // Keep gesture targets and scroll position stable between TTS callbacks on the same page.
+        val reuse = visibleScene == pageId && pasteSelecting == selecting && pasteBook === cursor.book
+        if (!reuse) {
+            page(entry?.title.orEmpty(), pageId)
+            pasteBook = cursor.book
+            pasteSelecting = selecting
+            if (selecting) text("长按英文，拖动手柄后点「有道查词」", 14)
+            if (start > 0) button("上一页") { jumpParagraph(start - size, playing) }
+            cursor.scene.lines.subList(start, end).forEach { pasteLine(it, !cursor.book.paste.hasEnglish) }
+            if (end < cursor.scene.lines.size) button("下一页") { jumpParagraph(end, playing) }
+        }
+        displayedCheckpoint = entry?.checkpoint
+        toolbar(p)
+        val current = lines[cursor.lineId to cursor.language()]
+        if (!playing && !selecting && cursor.speaking()) {
+            marked?.clear()
+            marked = current
+            val initial = if (cursor.language() == "en-US" && resumeOffset == 0)
+                PastedText.speechStart(cursor.scene.find(cursor.lineId)) else resumeOffset
+            current?.initial(initial)
+        }
+        if (restoreY != null) scroll.doOnLayout { view ->
+            if (view === scroll) {
+                pendingScroll = null
+                scroll.scrollTo(0, restoreY)
+            }
+        } else if (!selecting && current != null && (pasteFocus || !reuse || playing)) {
+            val view = current.view.takeIf { it.visibility == View.VISIBLE }
+                ?: lines[cursor.lineId to "en-US"]?.view
+            val offset = if (view === current.view) resumeOffset else 0
+            view?.post {
+                if (view.isAttachedToWindow && state === p && view.visibility == View.VISIBLE)
+                    revealWord(view, offset)
+            }
+        }
+        pasteFocus = false
+    }
+
     private fun render() {
         if (!active || isFinishing || isDestroyed) return
         val p = state ?: return
         val cursor = p.player
         val restoreY = pendingScroll
+        if (cursor.book.paste != null) {
+            renderPaste(p)
+            return
+        }
         page(entry?.title.orEmpty(), cursor.scene.id)
         toolbar(p)
         if (selecting) text("长按英文，拖动手柄后点「有道查词」", 14)

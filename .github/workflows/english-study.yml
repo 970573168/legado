@@ -27,8 +27,8 @@ jobs:
           java-version: '21'
       - name: Keep the earlier debug installations and its local progress intact
         run: |
-          sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.study56'/" app/build.gradle
-          sed -i 's/com\.legado\.app\.debug/com.legado.app.study56/g' app/google-services.json
+          sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.study57'/" app/build.gradle
+          sed -i 's/com\.legado\.app\.debug/com.legado.app.study57/g' app/google-services.json
           sed -i '/^        debug {/,/^        }/s/"@string\/app_name"/"@string\/english_study_title"/' app/build.gradle
       - name: Compile the universal debug app and run the English study tests
         run: |
@@ -94,7 +94,7 @@ jobs:
           adb shell input keyevent 82
           adb install -t output/*.apk
           adb install -t "$(find app/build/outputs/apk/androidTest -name '*.apk' | head -1)"
-          runner="$(adb shell pm list instrumentation | sed -n 's/^instrumentation:\(.*\) (target=com.legado.app.study56).*/\1/p' | tr -d '\r')"
+          runner="$(adb shell pm list instrumentation | sed -n 's/^instrumentation:\(.*\) (target=com.legado.app.study57).*/\1/p' | tr -d '\r')"
           test -n "$runner"
           adb logcat -c
           adb logcat -s StudyTestEngine:I > /tmp/study-engine.log &
@@ -104,7 +104,7 @@ jobs:
           tail -25 /tmp/study-engine.log
           if ! grep -F 'OK (1 test)' /tmp/launch.txt; then
             adb shell dumpsys activity activities | grep -E 'ActivityRecord|Resumed' | head -25 || true
-            adb logcat -d -t 350 | grep -E 'study56|Exception|Error|WARN' | cut -c1-250 | tail -60 || true
+            adb logcat -d -t 350 | grep -E 'study57|Exception|Error|WARN' | cut -c1-250 | tail -60 || true
             exit 1
           fi
           # The first three replies must reach TTS once each before Maya's response.

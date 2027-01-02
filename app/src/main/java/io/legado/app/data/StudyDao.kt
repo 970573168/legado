@@ -41,6 +41,9 @@ interface StudyDao {
     @Query("UPDATE study_entries SET position=:label,updated=:time WHERE bookKey=:key AND checkpoint=:checkpoint")
     fun markOpened(key: String, checkpoint: String, label: String, time: Long): Int
 
+    @Query("UPDATE study_entries SET source=:source,title=:title,checkpoint=:next,position=:label,updated=:time WHERE bookKey=:key AND checkpoint=:old AND title=:oldTitle")
+    fun editText(key: String, old: String, oldTitle: String, source: String, title: String, next: String, label: String, time: Long): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun remember(word: StudyWord)
 

@@ -223,6 +223,81 @@ public class StudyLaunchTest {
         expect(activity,"暂停",true);
     }
 
+    private android.widget.EditText editorInput(View view){
+        if(view instanceof android.widget.EditText && "学习原文".contentEquals(
+                String.valueOf(view.getContentDescription())))return (android.widget.EditText)view;
+        if(view instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++){
+                android.widget.EditText hit=editorInput(group.getChildAt(i));
+                if(hit!=null)return hit;
+            }
+        }
+        return null;
+    }
+    private void editAndLock(Activity activity,String raw,boolean editing){
+        expect(activity,editing?"解锁编辑":"粘贴学习",true);
+        driver.waitForIdleSync();
+        driver.runOnMainSync(() -> {
+            for(View root:WindowInspector.getGlobalWindowViews()){
+                android.widget.EditText input=editorInput(root);
+                if(input==null)continue;
+                if(!editing){
+                    assertEquals("",input.getText().toString());
+                    activity.getSystemService(android.content.ClipboardManager.class)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("demo",raw));
+                    assertTrue(root.findViewById(android.R.id.button3).performClick());
+                }
+                assertEquals(raw,input.getText().toString());
+                if(editing)input.append("\nNew sentence.");
+                assertTrue(root.findViewById(android.R.id.button1).performClick());
+                return;
+            }
+            fail("Missing paste editor");
+        });
+    }
+    private void pasteTest(Activity activity){
+        String raw="**1. check in**\n办理入住\n\n情境：在前台。\nWe can check in now.\n现在能办理入住了。";
+        editAndLock(activity,raw,false);
+        expect(activity,"1. check in",false);
+        expect(activity,"办理入住",false);
+        expect(activity,"We can check in now.",false);
+        expect(activity,"1/2",false);
+        expect(activity,"播放",false);
+        driver.runOnMainSync(() -> {
+            View root=activity.getWindow().getDecorView();
+            assertNull(editorInput(root));
+            View line=find(root,"We can check in now.");
+            assertTrue(line.isClickable() && line.isLongClickable());
+        });
+        expect(activity,"收起中文",true);
+        driver.runOnMainSync(() -> assertNull(find(activity.getWindow().getDecorView(),"办理入住")));
+        expect(activity,"看中文",true);
+        expect(activity,"办理入住",false);
+        expect(activity,"菜单",true);
+        expect(activity,"框选",true);
+        driver.runOnMainSync(() -> assertTrue(((TextView)find(activity.getWindow().getDecorView(),
+            "We can check in now.")).isTextSelectable()));
+        expect(activity,"退出框选",true);
+        expect(activity,"隐藏中文",true);
+        driver.runOnMainSync(() -> assertNull(find(activity.getWindow().getDecorView(),"办理入住")));
+        expect(activity,"显示中文",true);
+        driver.runOnMainSync(() -> {
+            View menu=find(activity.getWindow().getDecorView(),"解锁编辑");
+            View dock=(View)menu.getParent();
+            assertTrue(find(dock,"收起").performClick());
+        });
+        editAndLock(activity,raw,true);
+        expect(activity,"New sentence.",false);
+        expect(activity,"1/3",false);
+        expect(activity,"剧场",true);
+        expect(activity,"check in  ·  文本 · 1/3",true);
+        expect(activity,"New sentence.",false);
+        expect(activity,"剧场",true);
+        assertEquals(1,AppDatabaseKt.getAppDb().getStudyDao().shelf().size());
+        assertTrue(AppDatabaseKt.getAppDb().getStudyDao().recent().isEmpty());
+    }
+
     @Test public void launchReadAndReturn() throws Exception {
         driver.getTargetContext().getSharedPreferences("study",0).edit()
             .putString("engine",driver.getContext().getPackageName()).commit();
@@ -242,6 +317,7 @@ public class StudyLaunchTest {
             expect(activity,"互动体验",false);
             expect(activity,"自动选挑逗 · 开",false);
             expect(activity,"自动播放 · 开",true);
+            pasteTest(activity);
             expect(activity,"互动体验",true);
             expect(activity,"Rain rattles",false);
             expect(activity,"雨点敲着",false);
