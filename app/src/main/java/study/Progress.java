@@ -88,6 +88,7 @@ public final class Progress {
     public Progress pickNow(String id){return with(player.pickNow(id));}
     public Progress choose(String choiceId){return with(player.choose(choiceId));}
     public Progress spoken(){return with(player.spoken());}
+    public Progress autoSpoken(boolean preferTeasing){return with(player.autoSpoken(preferTeasing));}
     public Progress autoChoose(){
         if(player.phase!=Phase.WAIT)return this;
         Line answer=player.teasingChoice();

@@ -930,7 +930,7 @@ class StudyActivity : Activity() {
         if (p.player.speaking()) {
             val lang = p.player.language()
             say(p.player.text(), lang, if (active) lines[p.player.lineId to lang] else null, resumeOffset, true) {
-                commit(p.spoken(), auto)
+                commit(if (auto) p.autoSpoken(autoTease) else p.spoken(), auto)
             }
         } else if (p.player.phase == Phase.DELAY) {
             val current = token
@@ -1199,7 +1199,7 @@ class StudyActivity : Activity() {
         button("帮助", options) {
             pauseReading()
             AlertDialog.Builder(this).setTitle("查词和播放")
-                .setMessage("点「看译文」单独展开，菜单可统一显示或隐藏中文。选项始终可见，切幕前可以改选。上幕对话也可查词。轻点英文同时查有道和发音，慢拖查短语。快速左划下一幕，右划上一幕。连播开启时可自动选挑逗，没有对应标签则等待选择。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。默认自然读。无词级时间点时按语速估算高亮，可长按校正。点倍速数字调节速度。播放中可锁屏或切到后台，停止朗读请点暂停或退出剧本。")
+                .setMessage("点「看译文」单独展开，菜单可统一显示或隐藏中文。选项始终可见，切幕前可以改选。上幕对话也可查词。轻点英文同时查有道和发音，慢拖查短语。快速左划下一幕，右划上一幕。连播时依次朗读所有选项，再自动选挑逗或等你选择。可随时点「这样说」提前作答。也可以点框选，再长按文字，拖动手柄后选有道查词。\n\n正常模式长按英文从该词开始播放，未选答复只试听。默认自然读。无词级时间点时按语速估算高亮，可长按校正。点倍速数字调节速度。播放中可锁屏或切到后台，停止朗读请点暂停或退出剧本。")
                 .setPositiveButton("知道了", null)
                 .setNeutralButton("重选有道入口") { _, _ ->
                     prefs.edit().remove("youdaoEntry").apply()
@@ -1237,10 +1237,10 @@ class StudyActivity : Activity() {
                 button((if (selected) "✓ 已选 · " else "这样说 · ") + label) {
                     commit(p.pickNow(option.id), auto)
                 }
-                if (selected) {
-                    cursor.scene.reactions[option.id]?.let { showLine(p, it) }
+                if (selected) cursor.scene.reactions[option.id]?.let { showLine(p, it) }
+                if (cursor.lineId == option.id && (cursor.phase == Phase.OPTION || cursor.phase == Phase.REPLY)) {
                     val anchor = lines[option.id to "en-US"]?.view
-                    if (restoreY == null && anchor != null && !selecting && cursor.phase == Phase.REPLY && resumeOffset == 0)
+                    if (restoreY == null && anchor != null && !selecting && resumeOffset == 0)
                         anchor.post {
                             if (anchor.isAttachedToWindow) scroll.scrollTo(0, (anchor.top - px(100)).coerceAtLeast(0))
                         }

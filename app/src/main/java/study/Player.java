@@ -10,7 +10,7 @@ import static study.Script.*;
  */
 public final class Player {
     public enum Mode { EN, ZH, EN_ZH, ZH_EN }
-    public enum Phase { NARRATE, WAIT, REPLY, REACTION, DELAY, END }
+    public enum Phase { NARRATE, OPTION, WAIT, REPLY, REACTION, DELAY, END }
     public final Script book;
     public final Scene scene;
     public final Phase phase;
@@ -39,7 +39,7 @@ public final class Player {
         switch(phase){
             case NARRATE:require(scene.lines.contains(scene.find(lineId)));break;
             case REACTION:require(scene.owner(scene.find(lineId))!=null);break;
-            case REPLY:case DELAY:require(scene.choices.contains(scene.find(lineId)));break;
+            case OPTION:case REPLY:case DELAY:require(scene.choices.contains(scene.find(lineId)));break;
             case WAIT:case END:require(lineId.isEmpty() && scene.end==(phase==Phase.END));break;
         }
         require(overrideLanguage.isEmpty() || (speaking() && !bilingual() &&
@@ -49,7 +49,7 @@ public final class Player {
         for(String id:history)require(book.scenes.containsKey(id));
     }
     private boolean bilingual(){return mode==Mode.EN_ZH || mode==Mode.ZH_EN;}
-    public boolean speaking(){return phase==Phase.NARRATE || phase==Phase.REPLY || phase==Phase.REACTION;}
+    public boolean speaking(){return phase==Phase.NARRATE || phase==Phase.OPTION || phase==Phase.REPLY || phase==Phase.REACTION;}
     public Line selected(){
         if(phase==Phase.REACTION)return scene.owner(scene.find(lineId));
         if(phase==Phase.REPLY || phase==Phase.DELAY)return scene.find(lineId);
@@ -113,14 +113,31 @@ public final class Player {
         if(phase!=Phase.WAIT || !scene.choices.contains(scene.find(id)))return this;
         return at(Phase.REPLY,id,0);
     }
+    // Previewing an option never selects it. Keep the option and language in the
+    // normal checkpoint so pause, screen-off playback and restore use the same cursor.
+    Player autoSpoken(boolean preferTeasing){
+        Player next=spoken();
+        if(next.phase!=Phase.WAIT)return next;
+        if(phase==Phase.NARRATE)return at(Phase.OPTION,scene.choices.get(0).id,0);
+        if(phase==Phase.OPTION && preferTeasing){
+            Line answer=teasingChoice();
+            if(answer!=null)return afterReply(answer.id);
+        }
+        return next;
+    }
+    private Player afterReply(String id){
+        Line r=scene.reactions.get(id);
+        return r==null?at(Phase.DELAY,id,0):at(Phase.REACTION,r.id,0);
+    }
     /** Use onDone only. Never invoke on cancellation, lookup, pause, or error. */
     public Player spoken(){
         if(!speaking())return this;
         if(bilingual() && part==0)return at(phase,lineId,1);
-        if(phase==Phase.REPLY){
-            Line r=scene.reactions.get(lineId);
-            return r==null?at(Phase.DELAY,lineId,0):at(Phase.REACTION,r.id,0);
+        if(phase==Phase.OPTION){
+            int next=scene.choices.indexOf(scene.find(lineId))+1;
+            return next<scene.choices.size()?at(Phase.OPTION,scene.choices.get(next).id,0):at(Phase.WAIT,"",0);
         }
+        if(phase==Phase.REPLY)return afterReply(lineId);
         if(phase==Phase.REACTION)return at(Phase.DELAY,selected().id,0);
         int next=scene.lines.indexOf(scene.find(lineId))+1;
         if(next<scene.lines.size())return at(Phase.NARRATE,scene.lines.get(next).id,0);

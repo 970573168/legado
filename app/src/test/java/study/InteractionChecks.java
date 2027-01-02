@@ -13,8 +13,51 @@ final class InteractionChecks {
         while(p.player.speaking())p=p.spoken();
         return p;
     }
+    static void autoplay(String src){
+        for(Mode mode:Mode.values()){
+            Progress p=Progress.start("play",src,mode);
+            while(p.player.phase==Phase.NARRATE)p=p.autoSpoken(true);
+            Progress firstOption=p;
+            String[] languages=mode==Mode.EN?new String[]{"en-US"}:mode==Mode.ZH?new String[]{"zh-CN"}:
+                mode==Mode.EN_ZH?new String[]{"en-US","zh-CN"}:new String[]{"zh-CN","en-US"};
+            for(String id:new String[]{"a","b","c"}){
+                for(String lang:languages){
+                    p=Progress.restore("play",src,p.save());
+                    Player cursor=p.player;
+                    ok(cursor.phase==Phase.OPTION && cursor.lineId.equals(id) && cursor.language().equals(lang));
+                    Script.Line line=cursor.scene.find(id);
+                    ok(cursor.text().equals(lang.equals("en-US")?line.en:line.zh));
+                    ok(cursor.selected()==null && p.route.isEmpty() && p.autoChoose()==p);
+                    ok(p.replay().size()==cursor.scene.lines.size());
+                    p=p.autoSpoken(true);
+                }
+            }
+            ok(p.player.phase==Phase.REACTION && p.player.lineId.equals("rb"));
+            ok(p.player.selected().id.equals("b") && p.player.part==0);
+            Progress jumped=finishLine(p).elapsed();
+            ok(jumped.previousExchange().size()==2 && jumped.previousExchange().get(0).id.equals("b"));
+            Progress manual=firstOption;
+            while(manual.player.speaking())manual=manual.autoSpoken(false);
+            ok(manual.player.phase==Phase.WAIT && manual.player.selected()==null);
+            ok(firstOption.pickNow("c").player.phase==Phase.REPLY);
+            ok(firstOption.nextScene(false).player.phase==Phase.WAIT);
+            Progress end=jumped.nextScene(true);
+            while(end.player.speaking())end=end.autoSpoken(true);
+            ok(end.player.phase==Phase.END);
+        }
+        Progress untagged=Progress.start("untagged",src.replace("[挑逗]",""),Mode.EN);
+        while(untagged.player.speaking())untagged=untagged.autoSpoken(true);
+        ok(untagged.player.phase==Phase.WAIT && untagged.player.selected()==null);
+        String simple="=== 幕ID: start ===\nNPC: {q} Ready? | 好了吗？\n> [俏皮] {a} Yes. | 好了。 -> last\n"
+            +"=== 幕ID: last ===\nNPC: {end} Bye. | 再见。\n[结束]";
+        Progress single=Progress.start("one",simple,Mode.EN).autoSpoken(true);
+        ok(single.player.phase==Phase.OPTION && single.player.text().equals("Yes."));
+        Progress delay=single.autoSpoken(true);
+        ok(delay.player.phase==Phase.DELAY && delay.elapsed().player.scene.end);
+    }
     public static void main(String[] args)throws Exception{
         String src=read("date.md"),prompt=read("prompt.txt");
+        autoplay(src);
         Script example=Script.strict(prompt.substring(prompt.indexOf("[剧本ID:"),prompt.lastIndexOf("[结束]")+4));
         ok(example.first().reactions.size()==3 && example.warnings.isEmpty());
         ok(Script.parse(src.replace("回应(Maya):","回应（Maya）：").replace("->","⇒")).first().reactions.size()==3);
