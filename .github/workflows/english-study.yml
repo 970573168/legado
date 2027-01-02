@@ -57,6 +57,10 @@ jobs:
           adb install -t "$(find app/build/outputs/apk/androidTest -name '*.apk' | head -1)"
           runner="$(adb shell pm list instrumentation | sed -n 's/^instrumentation:\(.*\) (target=com.legado.app.study57).*/\1/p' | tr -d '\r')"
           test -n "$runner"
+          # Allow the cold Android image to settle before the instrumentation startup deadline.
+          timeout 120 adb shell cmd package compile -m speed -f com.legado.app.study57 || true
+          timeout 60 adb shell cmd package compile -m speed -f com.legado.app.study57.test || true
+          sleep 25
           adb logcat -c
           adb logcat -b all -v threadtime > /tmp/study-device.log &
           log_pid=$!
@@ -66,7 +70,8 @@ jobs:
           tail -140 /tmp/study-engine.log
           if ! grep -F 'OK (1 test)' /tmp/launch.txt; then
             adb shell 'cat /sdcard/Android/data/com.legado.app.study57/cache/crash/*.log' | head -150 || true
-            adb shell dumpsys dropbox --print data_app_crash | tail -100 || true
+            grep -E 'ANR in |failed to complete startup|study57|FATAL EXCEPTION' /tmp/study-device.log | tail -95 || true
+            adb shell dumpsys dropbox --print data_app_anr | grep -A 35 -E 'Subject:|"main" ' | head -95 || true
             adb shell dumpsys activity activities | grep -E 'ActivityRecord|Resumed' | head -25 || true
             adb logcat -d -t 350 | grep -E 'study57|Exception|Error|WARN' | cut -c1-250 | tail -60 || true
             exit 1
