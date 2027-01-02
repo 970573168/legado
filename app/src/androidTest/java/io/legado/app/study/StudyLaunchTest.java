@@ -195,14 +195,25 @@ public class StudyLaunchTest {
             shell("input keyevent KEYCODE_SLEEP");
             SystemClock.sleep(1200);
             assertFalse("Screen did not switch off",power.isInteractive());
-            long end=SystemClock.uptimeMillis()+25000;
-            String pos="";
+            // The first scene now has 12 utterances. A slow system voice can take
+            // more than 25 seconds. Check actual persisted transitions during playback.
+            long end=SystemClock.uptimeMillis()+65000;
+            String pos="",last="";
+            java.util.List<String> cues=new java.util.ArrayList<>();
             do {
-                pos=AppDatabaseKt.getAppDb().getStudyDao().load("demo-train").getPosition();
+                io.legado.app.data.StudyEntry entry=AppDatabaseKt.getAppDb().getStudyDao().load("demo-train");
+                pos=entry.getPosition();
                 if(pos.startsWith("第 2/3 幕"))break;
-                SystemClock.sleep(180);
+                String[] cursor=entry.getCheckpoint().split("\n")[4].split("\\|");
+                String current=cursor[2]+"/"+cursor[3];
+                if(!current.equals(last)){
+                    last=current;
+                    if(!cursor[2].equals("NARRATE"))cues.add(current);
+                }
+                SystemClock.sleep(100);
             }while(SystemClock.uptimeMillis()<end);
-            assertTrue("No automatic jump with screen off: "+pos,pos.startsWith("第 2/3 幕"));
+            assertTrue("No automatic jump with screen off: "+pos+" "+last+" "+cues,pos.startsWith("第 2/3 幕"));
+            assertEquals(java.util.Arrays.asList("OPTION/a","OPTION/b","OPTION/c","REACTION/rb","DELAY/b"),cues);
             assertFalse("Screen woke during playback",power.isInteractive());
         }finally{
             shell("input keyevent KEYCODE_WAKEUP");
